@@ -78,16 +78,16 @@ enum ManifestModelVerifier {
 
     private static func sha256Hex(of handle: FileHandle) -> String? {
         var hasher = SHA256()
-        while true {
+        var more = true
+        while more {
+            // readData(ofLength:) returns empty Data at EOF (read(upToCount:) returns nil there).
             // Each chunk is released before the next read, so memory stays at one chunk.
-            let step: Bool? = autoreleasepool {
-                guard let chunk = try? handle.read(upToCount: chunkBytes) else { return nil }
+            more = autoreleasepool {
+                let chunk = handle.readData(ofLength: chunkBytes)
                 guard !chunk.isEmpty else { return false }
                 hasher.update(data: chunk)
                 return true
             }
-            guard let more = step else { return nil }
-            if !more { break }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
