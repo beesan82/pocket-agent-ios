@@ -42,7 +42,10 @@
   - 実装投入後のラン（run 47481574718、ff37c0b）と、コメントのみの変更での再実行（run 47485256451、f6ca7e7）: いずれもパッケージテスト・両ビルドは成功し、アプリ単体テストのステップだけが失敗した。再実行でも同じ結果のため、フレークではなく決定的な失敗と判断する。
   - **失敗したテストの特定はできていない。** この環境から読める CI の情報は公開 API のステップ成否とアノテーションまでで、アノテーションは汎用の「exit code 65」しか返さない。CI がアップロードする test.log（アーティファクト）の取得手段がコネクタに無い。コードの実読では、テストと実装の食い違い（API 形・期待値・glob の fnmatch 意味論）は見つからなかった。
   - 切り分け（新規テストファイルを外しての再実行）は、リモートへのファイル削除を伴う push の承認が時間切れになったことと、1サイクル約50分のコストから、本スパイクでは完了できなかった。残作業として明記する: (1) test.log を読める環境（所有者の gh 認証など）で失敗テストを特定する、(2) 特定できない場合は新規テストの二分探索で範囲を絞る。
+  - 追記（2026-12-05 15:45、スパイク後の見直し）: run 47485256451 にはアーティファクト `ci-evidence`（id 15919065580、約360KB、未失効）が存在する。匿名でのダウンロードは 401 で、Muse GitHub コネクタの MCP カタログ（46ツール）にもアーティファクト取得の手段は無いため、この環境からは依然として読めない。所有者が GitHub の画面から `ci-evidence` を落として渡せば、その場で失敗テストを特定できる。
+  - 同じ見直しでの静的再読の結果、新規テストと実装に確定的な食い違いは見つからなかった。ただし第一の疑いとして残るのは `ManifestModelVerifier.sha256Hex` の EOF 扱い（`FileHandle.read(upToCount:)` が EOF で nil を返すか空 Data を返すか）。もし nil なら、正常系の照合テストが軒並み失敗する。実行で確かめるまでは仮説として扱うこと。
 - 根拠: CI run 47479952799（RED）、47481574718 / 47485256451（実装後、いずれも単体テストステップのみ failure、他は全て success）。
+- **修正と GREEN（2026-12-05 夜）:** 失敗していたテストは `ManifestModelVerifierTests` の5件（`verifyReturnsNoProblemsForCompleteSet` / `verifyReportsMissingFile` / `verifyChecksFilesInSubdirectories` / `verifyReportsOneProblemPerOffendingFile` / `verifyHashesFilesLargerThanOneReadChunk`）。根本原因は `App/PocketAgent/MLX/ManifestModelVerifier.swift` の `sha256Hex(of:)`（93〜108行目付近）で、`FileHandle.read(upToCount:)` が EOF で空の Data ではなく nil を返すため、どのファイルでも最終読み取りで guard が失敗し、計算済みのハッシュが破棄されて全件 `hashMismatch` になっていた（空ファイルでは最初の読み取りが既に EOF）。修正は読み取りを EOF で空の Data を返す `readData(ofLength:)` のループへ置換し、チャンク（1MiB）は `autoreleasepool` で囲んだ。他の関数とテストファイルは不変。修正コミット `649dda2` の CI run 47505955289（build-and-test、2026-12-05 19:15 JST 完了）が conclusion `success` で GREEN。修正は Claude Code（モデル `claude-fable-5-2`）に委ね、diff は `sha256Hex(of:)` のみであることを確認済み。
 
 ## S3 経路の確認（コード読み）
 
