@@ -8,7 +8,8 @@ struct ManifestFileEntry: Equatable, Sendable {
     let sha256: String
 }
 
-/// Spike S2 (ADR-054). The store/.qpack files have no self-describing header, so
+/// Spike S2 (ADR-054; results in docs/moe-streaming-spike-results-2026-12-05.md).
+/// The store/.qpack files have no self-describing header, so
 /// ModelFileValidator's structural checks cannot tell a complete set from a truncated
 /// or corrupted one. The manifest's size and SHA-256 are the only evidence there is.
 /// Never contacts the Hub, and never reads a whole file into memory.
