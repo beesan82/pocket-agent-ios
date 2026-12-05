@@ -23,6 +23,9 @@ protocol ModelDownloading: Sendable {
 /// so models downloaded before the move to swift-huggingface keep loading without a new download.
 struct HubModelDownloader: ModelDownloading {
     static let globs = ["*.safetensors", "*.json", "*.txt", "*.model", "*.tiktoken"]
+    /// Extra files of a streaming-MoE set (spike S2, ADR-054). Not part of `globs`:
+    /// the existing MLX download must not start fetching 20GB-class expert files.
+    static let streamingGlobs = ["*.qpack", "*.bin"]
 
     static func directory(of model: MLXModelInfo, at base: URL) -> URL {
         base.appending(path: "models", directoryHint: .isDirectory)
@@ -38,6 +41,10 @@ struct HubModelDownloader: ModelDownloading {
     /// The files the snapshot download would have fetched: glob-filtered with
     /// the same fnmatch semantics (flags 0, so "*" also crosses directories).
     static func selectFiles(_ entries: [SnapshotFile]) -> [SnapshotFile] {
+        selectFiles(entries, globs: globs)
+    }
+
+    static func selectFiles(_ entries: [SnapshotFile], globs: [String]) -> [SnapshotFile] {
         entries.filter { entry in
             globs.contains { fnmatch($0, entry.path, 0) == 0 }
         }
