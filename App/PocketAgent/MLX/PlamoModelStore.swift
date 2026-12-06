@@ -158,13 +158,17 @@ final class PlamoModelStore {
     @ObservationIgnored private var deleteAfterDownload = false
     /// Owner of `status` for the running download; nil once cancelled.
     @ObservationIgnored private var activeToken: UUID?
+    /// Shared with the MLX and big-mode stores: one download at a time across them (ADR-055).
+    @ObservationIgnored private let gate: ModelDownloadGate
 
     init(
         downloader: any PlamoFileDownloading = HubPlamoDownloader(),
-        baseDirectory: URL = MLXModelStore.baseDirectory
+        baseDirectory: URL = MLXModelStore.baseDirectory,
+        gate: ModelDownloadGate = .shared
     ) {
         self.downloader = downloader
         self.baseDirectory = baseDirectory
+        self.gate = gate
         refresh()
     }
 
@@ -180,6 +184,7 @@ final class PlamoModelStore {
 
     func startDownload(freeBytes: Int64, isExpensiveNetwork: Bool, confirmed: Bool = false) -> StartResult {
         guard activeTask == nil else { return .busy }
+        guard !gate.isActive(.big) else { return .busy }
         guard DiskSpaceRule.canDownload(modelBytes: model.fileSizeBytes, freeBytes: freeBytes) else {
             return .refusedDiskSpace(requiredBytes: DiskSpaceRule.requiredBytes(modelBytes: model.fileSizeBytes))
         }
@@ -187,6 +192,7 @@ final class PlamoModelStore {
 
         let token = UUID()
         activeToken = token
+        gate.begin(.plamo)
         isWriting = true
         status = .downloading(0)
         let downloader = downloader
@@ -249,6 +255,8 @@ final class PlamoModelStore {
     }
 
     private func finishDownload(_ outcome: Result<Void, any Error>, token: UUID) {
+        // Runs exactly once per started task, on every path (success, failure, cancel, delete).
+        gate.end(.plamo)
         activeTask = nil
         isWriting = false
         if deleteAfterDownload {

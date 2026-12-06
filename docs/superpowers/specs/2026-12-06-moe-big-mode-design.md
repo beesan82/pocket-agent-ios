@@ -186,6 +186,7 @@ Web UI に貼るときは、`Build llama.xcframework` ステップの `run:` 行
 - ファイル構成は、S2 のテストで扱った `*.qpack`、`store/*.bin`、`packed_experts/*.bin` に、既存の `HubModelDownloader.globs`（`*.safetensors`、`*.json`、`*.txt`、`*.model`、`*.tiktoken`）が拾う設定・トークナイザ類を足したものを想定する。選択は `HubModelDownloader.selectFiles(_:globs:)` に `globs + streamingGlobs` を渡して行う（`*.md`、`*.zip` は選ばれないことを S2 で確認済み）。
 - セットにトークナイザとチャットテンプレート（`tokenizer.json`、`tokenizer_config.json` など）が含まれるかは未確認。含まれない場合の取得元は段階 1 で決める。
 - 上流のマニフェストのファイル名と形式は未確認。`ManifestModelVerifier` が読むのは `{"files": [{path, size, sha256}]}` の形で、S2 のテストは当方のフィクスチャで書いている。上流の形式が違えば、上流の形式からこの形へ変換する関数を段階 1 で足し、テストを付ける。
+- 上の項目は段階 1 で確定した。ファイル選択は globs ではなくマニフェストの parts で行う（本章末「段階 1 で確定した値」）。
 
 ### スパイク部品の再利用
 
@@ -223,6 +224,7 @@ Web UI に貼るときは、`Build llama.xcframework` ステップの `run:` 行
 
 - 未確認のまま進める部分: ファイル単位の再開。再試行のとき、マニフェストどおりのサイズが既にあるファイルは取り直さない（`PlamoModel` の `prepareForDownload` と同じ考え方。照合は最後の全体照合で行う）。サイズが違うファイルは消して取り直す。これで、途中で失敗しても失うのは取得中だった 1 ファイル分になる。
 - 確認が必要な部分: ファイル内の途中再開。1 ファイルの最大サイズが未確認なので、ファイル単位の再開で十分かは分からない。段階 1 で採用版の swift-huggingface のソースを読み、`downloadFile` が Range 指定や一時ファイルの引き継ぎを持つかを確かめて本書に追記する。持たない場合も初版ではファイル単位の再開に留める。
+  - 段階 1 で確定: 当方の構成ではファイル内レジュームは効かず、ファイル単位の再開に留める（本章末「段階 1 で確定した値」）。
 - バックグラウンド DL（アプリがバックグラウンドに回っても続く DL）は初版では作らない。既存の DL と同じく、アプリが前面にある間だけ進む。上流アプリはバックグラウンド DL を実装しているが（S3）、当方で足すかは実機の様子を見てから決める。
 
 ### エンジンが書く派生ルーター（`.dmeng/`）
@@ -236,6 +238,46 @@ Web UI に貼るときは、`Build llama.xcframework` ステップの `run:` 行
 ### 会話をエンジンに書かせない
 
 日誌の本文と要約は現行どおり SwiftData（`StoreFileGuard` の対象）と下書きストアに置く。アダプタはプロンプトと生成文をファイルにもログにも書かない。上流アプリの「保存済みチャット状態」の機能は使わない。
+
+### 段階 1 で確定した値（2026-12-06）
+
+計画の Task 1-1 で、Hugging Face のリポジトリ API、`moved-store.json`、swift-huggingface 0.13.0 のソースを読んで次を確定した。上の「取得元とファイル構成」と「レジューム」で未確認としていた項目は、ここが最新である。
+
+取得元:
+
+- リポジトリ ID: `jalenluorion/Qwen3.6-35B-A3B-prefetchable-store`
+- revision: `acfd3ab70092e5479842714a9c74934f4c0919bd`（コミット SHA でピン留めする）
+- 重みのライセンス: Apache-2.0（リポジトリの `LICENSE` が phone-small の parts に含まれ、`moved-store.json` の `source.license` も `apache-2.0`）
+
+マニフェスト:
+
+- リポジトリ直下の `moved-store.json`。`format` は `"moved-store"`、`format_version` は `"1.0"`。
+- マニフェスト自身は parts に含まれず、最初に取得する（マニフェスト内の `bytes_rule` にもそう書かれている）。
+- セットはマニフェストの `profiles` で切り分ける。`phone-small` プロファイルの `parts` は 49 件で、各 part は `path` / `bytes` / `sha256` を持つ。49 件の合計は 20,352,447,020 バイトで、本書の想定値と一致した。
+- `ManifestModelVerifier` が読む `{"files": [{path, size, sha256}]}` とは形が違うので、変換が要る。変換は「`profiles` から `phone-small` を選び、各 part の `bytes` を `size` に写す」である。
+
+phone-small の parts の内訳:
+
+- `store/layer_00.bin` 〜 `store/layer_39.bin`: 40 件、各 452,984,832 バイト
+- `derived/resident_q4.dmres1.a603e898ddee.bin`: 1,135,001,600 バイト（単体で最大）
+- `derived/router.linear_k2.q8.dmr1.efd45c78a56b.bin`: 68,091,904 バイト
+- `embeddings.safetensors`: 1,017,119,224 バイト
+- ほかに設定・トークナイザ類と `LICENSE`
+
+トークナイザ類はセットに含まれる。`tokenizer.json`（12,807,982 バイト）、`tokenizer_config.json`、`chat_template.jinja` が phone-small の parts に入っており、別の取得元は要らない。`vocab.json` と `merges.txt` は phone-small の parts に入っていない。
+
+ファイル内レジューム: `HubClient.downloadFile`（`HubClient+Files.swift` を実読）で Range ヘッダによる再開があるのは、HubCache の ETag フローの中だけである。当方の構成（`HubClient(cache: nil)`、ADR-052）では generic fallback の経路に入り、`resumeOffset` は 0 固定なので、ファイル内レジュームは効かない。そのため設計どおりファイル単位の再開（サイズが合うファイルは取り直さない）に留める。取り直しの最悪ケースは、最大の単体ファイルの 1,135,001,600 バイトである。
+
+ファイル選択の食い違いと決定:
+
+- 上の「取得元とファイル構成」と計画の段階 1 は、`HubModelDownloader.selectFiles(_:globs:)` に `globs + streamingGlobs` を渡して選ぶ想定だった。実リポジトリでは、この選択は phone-small のセットにならない。
+  - `*.safetensors` が `resident.safetensors`（4,896,793,680 バイト）、`routers/*.safetensors`（8 件）、`draft/heads_lr_h2048.safetensors` まで拾う。
+  - `*.bin` が `derived/resident_q8...bin`（2,091,827,200 バイト）を含む全 .bin を拾う。
+  - `*.json` / `*.txt` が `results/router_training.json`、`check_output.txt`、`sha256.txt`、`store/meta.json` まで拾う。
+  - 結果として、選択はリポジトリ全体（約 32.6 GB）に近くなる。
+- 段階 1 では、ファイル選択をマニフェストの phone-small の parts の一覧そのもので行う。`moved-store.json` を最初に取得し、そこに載っている 49 件だけを取得する。
+- 計画の段階 1 のテスト項目「`HubBigModelDownloader` のファイル選択が globs + streamingGlobs を使う」は、この方法のテストに置き換える。
+- 既存の `HubModelDownloader.selectFiles(_:)` と MLX の DL は変更しない。
 
 ## 4. increased-memory-limit entitlement
 
@@ -372,9 +414,11 @@ Core の `JournalBackend` に `case bigLocal` を足し、`JournalModelRule.back
 - increased-memory-limit entitlement が iPhone 15（無印）で使えるか、上限はいくつか。App ID での有効化が要るか、Codemagic の自動署名で入るか。
 - prefill の速度と出力の質（Mac での実行もしていない）。日誌の長い本文を入れたときに実用的な時間で終わるか。
 - `HubClient.downloadFile` のファイル内レジュームの可否と、1 ファイルの最大サイズ。
+  - 段階 1 で確定（3 章）。
 - 18〜21GB 級の DL の App Store 審査上の扱い。
 - 所有者の端末の空き容量（必要量は約 30.5 GB）。
 - phone-small の Hugging Face リポジトリ ID、revision、マニフェストのファイル名と形式、トークナイザ類が含まれるか、重みのライセンス名。
+  - 段階 1 で確定（3 章）。
 - dmeng の上流リポジトリの URL、ピンにするコミット、タグの有無。CMake の成果物の形（静的ライブラリの本数、Metal シェーダが別ファイルか）。
 - 同梱の `Dmeng.swift` が Swift 6 の strict concurrency で通るか。
 - Qwen3.6 のチャットテンプレートで thinking を切れるか（`MLXModelRegistry` の Qwen3 1.7B にも「thinking 無効化が未確認」の注記がある）。

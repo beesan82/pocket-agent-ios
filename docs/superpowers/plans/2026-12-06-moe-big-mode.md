@@ -41,9 +41,9 @@
   - シミュレータでは取得を拒否する。
   - 失敗の文言にファイルパスやマニフェストの中身が入らない。
 - CI での確認: RED はアプリ単体テストのステップだけが失敗すること（テストのみのコミット）。GREEN は全ステップ成功。
-- [ ] Task 1-1: 上の値を確定して設計書と ADR-055 に追記する。
-- [ ] Task 1-2（RED）: `BigModelStoreTests` を作業枝に push し、アプリ単体テストの失敗を確かめる。
-- [ ] Task 1-3（GREEN）: `BigModel` / `BigModelStore` / `HubBigModelDownloader` を実装し、全ステップ成功を確かめてマージする。
+- [x] Task 1-1: 上の値を確定して設計書と ADR-055 に追記する。
+- [x] Task 1-2（RED）: `BigModelStoreTests` を作業枝に push し、アプリ単体テストの失敗を確かめる。
+- [x] Task 1-3（GREEN）: `BigModel` / `BigModelStore` / `HubBigModelDownloader` を実装し、全ステップ成功を確かめてマージする。
 
 ## 段階 2: dmeng の XCFramework と CI への組み込み（所有者作業を含む）
 

@@ -158,15 +158,19 @@ final class MLXModelStore {
     @ObservationIgnored private var writingModelID: String?
     @ObservationIgnored private var deleteAfterDownload = false
     @ObservationIgnored private var activeToken: UUID?
+    /// Shared with the PLaMo and big-mode stores: one download at a time across them (ADR-055).
+    @ObservationIgnored private let gate: ModelDownloadGate
 
     init(
         downloader: any ModelDownloading = HubModelDownloader(),
         baseDirectory: URL = MLXModelStore.baseDirectory,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        gate: ModelDownloadGate = .shared
     ) {
         self.downloader = downloader
         self.baseDirectory = baseDirectory
         self.defaults = defaults
+        self.gate = gate
         selected = defaults.string(forKey: Self.selectedModelKey).flatMap(MLXModelRegistry.model(id:))
             ?? MLXModelRegistry.default
         refresh()
@@ -187,6 +191,7 @@ final class MLXModelStore {
         _ model: MLXModelInfo, freeBytes: Int64, isExpensiveNetwork: Bool, confirmed: Bool = false
     ) -> StartResult {
         guard activeTask == nil else { return .busy }
+        guard !gate.isActive(.big) else { return .busy }
         guard DiskSpaceRule.canDownload(modelBytes: model.approxBytes, freeBytes: freeBytes) else {
             return .refusedDiskSpace(requiredBytes: DiskSpaceRule.requiredBytes(modelBytes: model.approxBytes))
         }
@@ -194,6 +199,7 @@ final class MLXModelStore {
 
         let token = UUID()
         activeToken = token
+        gate.begin(.mlx)
         activeModelID = model.id
         writingModelID = model.id
         statuses[model.id] = .downloading(0)
@@ -258,6 +264,8 @@ final class MLXModelStore {
     }
 
     private func finishDownload(_ outcome: Result<Void, any Error>, token: UUID, model: MLXModelInfo) {
+        // Runs exactly once per started task, on every path (success, failure, cancel, delete).
+        gate.end(.mlx)
         activeTask = nil
         writingModelID = nil
         if deleteAfterDownload {
