@@ -90,8 +90,8 @@
 - 変更ファイル（追加）: `App/PocketAgent/BigMode/DmengBigModeEngine.swift`（全体を `#if canImport(dmeng)` で囲む。実機では Metal を使い、シミュレータでは `simulatorUnsupported` を返す）、`App/PocketAgentTests/DmengBigModeEngineTests.swift`。
 - 先に書く失敗テスト: モデルディレクトリが無いときに「未ダウンロード」のエラー。壊れたファイル（中身の無いファイル）で「ロード失敗」のエラー。既定のディレクトリが `BigModelStore` の保存先と一致する。実モデルがある場合だけ、短い日本語の要約が空でなく返る統合テスト（CI では素通り。`LlamaCppPlamoEngineTests` の前例どおり）。
 - CI での確認: RED はアプリ単体テストだけの失敗。GREEN は全ステップ成功。
-- [ ] Task 3b-1（RED）: テストを push して失敗を確かめる。
-- [ ] Task 3b-2（GREEN）: 実装し、全ステップ成功を確かめてマージする。
+- [x] Task 3b-1（RED）: テストを push して失敗を確かめる。（2026-12-07 完了。PR #26（作業枝 feat/moe-big-mode-stage3b）。CI run 47660751793 で「Unit tests (iOS Simulator)」だけが failure、他は全て success。）
+- [ ] Task 3b-2（GREEN）: 実装し、全ステップ成功を確かめてマージする。（2026-12-07 時点で着手不可。段階 2 の dmeng XCFramework（`Vendor/dmeng.xcframework` と `import dmeng`）が無いと実装できない。段階 2 には着手しない指示のため、このまま待つ。）
 
 ## 段階 4: 日誌の要約への接続と排他
 
