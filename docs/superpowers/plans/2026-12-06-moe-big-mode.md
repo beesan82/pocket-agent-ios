@@ -80,9 +80,9 @@
   - `BigModeTextClientTests`: ツールが渡されたらエラーで、エンジンを呼ばない。生成したトークンがテキストの差分として順に流れる。終了トークンで止まる。`maxTokens` で止まる。ストリームを取り消すと生成ループが止まり、エンジンの 1 トークン生成がそれ以上呼ばれない。thinking のタグ（`<think>…</think>`）が出力に残らない。プロンプトと出力の本文がログ・ファイルに書かれない（`MeasurementLog` に本文が増えないこと）。
   - `BigModeRuntimeTests`: ロード中に同じモデルを再要求すると待つ。ロード前に MLX のランタイムが `idle` になる。ロード失敗で `failed`、MLX のランタイムの状態はそれ以上変えない。メモリ警告 1 回目でエンジンのキャッシュ設定が呼ばれ、状態は `loaded` のまま。2 回目で `unloadedForMemory` になりエンジンが解放される。シミュレータでは `simulatorUnsupported`。
 - CI での確認: RED はアプリ単体テストだけの失敗。GREEN は全ステップ成功。
-- [ ] Task 3a-1: `LLMClient` と Tokenizers の API、上流のサンプリング既定値を確かめて設計書に追記する。
-- [ ] Task 3a-2（RED）: 上の 2 つのテストファイルを push して失敗を確かめる。
-- [ ] Task 3a-3（GREEN）: 3 つの型を実装し、全ステップ成功を確かめてマージする。
+- [x] Task 3a-1: `LLMClient` と Tokenizers の API、上流のサンプリング既定値を確かめて設計書に追記する。（2026-12-06 完了。Tokenizers の API は一次情報で確認済み。上流のサンプリング既定値・停止条件は未確認のまま設計書に記録し、段階 2 で確定する。）
+- [x] Task 3a-2（RED）: 上の 2 つのテストファイルを push して失敗を確かめる。（2026-12-06 完了。PR #25 の CI run 47634686718（#299）でアプリ単体テスト「Unit tests (iOS Simulator)」だけが failure、他は全て success。）
+- [x] Task 3a-3（GREEN）: 3 つの型を実装し、全ステップ成功を確かめてマージする。（2026-12-06 完了。CI run 47645714287 で全ステップ成功（build-and-test、success）。）
 
 ### 段階 3b: dmeng の具象エンジン（段階 2 の後）
 

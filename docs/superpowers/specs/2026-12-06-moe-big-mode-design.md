@@ -279,6 +279,82 @@ phone-small の parts の内訳:
 - 計画の段階 1 のテスト項目「`HubBigModelDownloader` のファイル選択が globs + streamingGlobs を使う」は、この方法のテストに置き換える。
 - 既存の `HubModelDownloader.selectFiles(_:)` と MLX の DL は変更しない。
 
+## 3a. テキスト層（`BigModeEngine` / `BigModeTextClient` / `BigModeRuntime`）
+
+型の分担と段階 3a のテストは計画書の段階 3a に書いてある。この章には、実装の前提になる API と値を置く。章番号は既存の 4 章以降を動かさないために「3a」とした。
+
+### 段階 3a で確定した値（2026-12-06）
+
+計画の Task 3a-1 で確かめた結果である。先に読み方の注意を書く。
+
+- 採用版の SDK のソース（AgentRunKit 6.1.0-pocket.1 の commit `9aa0b450e96b69aaa82077a5187930eb148fd54d`、swift-transformers 1.3.5 の commit `48473106a93b2d8dfb114b82f0628ebbb71734e7`、swift-jinja 2.5.2）は、この作業の環境から読めなかった。手元にチェックアウトが無く、取得の操作（git fetch、gh api、curl、Web 取得）がすべて許可されなかった。上流アプリと Hugging Face 上の `chat_template.jinja` も同じ理由で読めていない。ただし例外が 1 つある。swift-transformers の `Sources/Tokenizers/Tokenizer.swift` だけは、2026-12-06 にブラウザで GitHub のピン留めコミットのページを読んで確認した。その結果は下の「swift-transformers 1.3.5 の Tokenizers」に書いた。
+- そのため、ここで「確定」と書くのは、CI で採用版に対してビルドが通っている当方のコードから分かることに限る。採用版の宣言そのものを読んだわけではないので、そこから分からないことは「未確認」と書き、値を推測で埋めていない。
+
+#### AgentRunKit の `LLMClient`（CI でビルド済みの当方コードから分かる範囲）
+
+出典: `App/PocketAgent/OnDevice/FoundationModelsTextClient.swift`（`FoundationModelsTextClient`）、`Packages/PocketAgentRuntime/Tests/PocketAgentRuntimeTests/ScriptedTextClient.swift`（`ScriptedTextClient`）。どちらも 6.1.0-pocket.1 に対して CI でビルドが通っている。
+
+- 次の 3 つを実装すれば `LLMClient` に適合できる（両方の型が、この 3 つだけで適合している）。
+  - `var providerIdentifier: ProviderIdentifier`
+  - `func generate(messages: [ChatMessage], tools: [ToolDefinition], responseFormat: ResponseFormat?, requestContext: RequestContext?) async throws -> AssistantMessage`
+  - `func stream(messages: [ChatMessage], tools: [ToolDefinition], requestContext: RequestContext?) -> AsyncThrowingStream<StreamDelta, Error>`
+- ほかの要求や既定実装の有無、`LLMClient` が `Sendable` を継承しているかは未確認である。既存の 2 つの適合型はどちらも `Sendable` として扱える形（`Sendable` なメンバーだけの struct と、`@unchecked Sendable` の class）なので、`BigModeTextClient` も `Sendable` にする。
+- `ChatMessage` のケースは `.system(String)`、`.user(String)`、`.assistant(AssistantMessage)`、`.userMultimodal`、`.tool` の 5 つ。`FoundationModelsTextClient.split` が `default` 無しの `switch` でこの 5 つを扱い、ビルドが通っている。`.assistant` の本文は `AssistantMessage.content`。
+- `AssistantMessage(content: String)` で応答を作れる。
+- `StreamDelta` には `.content(String)` と `.finished(usage:)` がある。`usage` に `nil` を渡せる（`FoundationModelsTextClient.stream`）。ほかのケースは未確認。
+- `RequestContext(extraFields: [String: JSONValue])` で作り、`requestContext?.extraFields` で読む。`JSONValue` には `.int` と `.double` がある（`LocalGeneration.requestContext`、`OnDeviceGeneration.from`）。
+- `ProviderIdentifier` には `.foundationModels` と `.custom(String)` がある。`BigModeTextClient` は `.custom` を使う（文字列は 3a-3 で決める）。
+
+`JournalAssistant` の使い方（出典: `Packages/PocketAgentRuntime/Sources/PocketAgentRuntime/JournalAssistant.swift` の `summarize`、`LocalGeneration.swift` の `LocalGeneration` と `StreamBridge.contentOnly`）:
+
+- 要約は `stream` だけを使う。`generate` は呼ばない。
+- メッセージは `.system(JournalPrompts.summarySystem)` と `.user(JournalPrompts.summaryUser(...))` の 2 件で、`tools` は常に `[]`。
+- `requestContext` は `LocalGeneration.requestContext(maxTokens: 512)`。`extraFields` は `temperature` 0.7、`top_p` 0.8、`max_tokens` 512、`repetition_penalty` 1.1。
+- 出力は `StreamBridge.contentOnly` を通り、`.content` の文字列だけが下流へ流れる。`.finished` や他のケースは捨てられる。
+
+`FoundationModelsTextClient` の適合の仕方:
+
+- ストリーミングの形: `stream` は `AsyncThrowingStream` の中で `Task`（pump）を起こし、累積スナップショットとの差分を `.content(差分)` で流す。差分が空なら流さない。最後に `.finished(usage: nil)` を流して `finish()` する。
+- キャンセル: `continuation.onTermination = { _ in pump.cancel() }`。`StreamBridge.contentOnly` も同じ形なので、要約の利用者がストリームを捨てると、`contentOnly` の pump が取り消され、上流の反復が終わり、上流の `onTermination` で生成の pump も取り消される。
+- エラー: 型を限定せず、下位（FoundationModels）のエラーをそのまま `finish(throwing:)` で投げる。`JournalAssistant` と `StreamBridge` も型を見ずに流す。
+- 生成の設定: `OnDeviceGeneration.from` が `extraFields` から `max_tokens` と `temperature` だけを読み、`top_p` と `repetition_penalty` は FoundationModels に対応する設定が無いので捨てている。
+- `tools` は無視している（ツールを渡す呼び出し元が無い）。
+
+`BigModeTextClient` に引き継ぐこと:
+
+- 上と同じ pump と `onTermination` の形にする。dmeng の 1 トークン生成は同期の C 呼び出しで途中では止められないので、生成ループはトークンごとに `Task.isCancelled` を見て抜ける。止められるのは「次のトークンを作らない」ところまでである。
+- エラーは独自の enum で投げてよい（`LLMClient` 側で型の制約は見当たらない）。エラーの文言に本文やファイルパスを入れない（7 章）。
+- `tools` が空でなければ、エンジンを呼ばずにエラーにする（計画のテスト項目どおり。`FoundationModelsTextClient` は無視しているが、大物モードではツールを扱わないことを明示する）。
+- `generate` は `stream` を最後まで読んでつないだ文字列を `AssistantMessage(content:)` で返せば足りる。`JournalAssistant` は呼ばない。
+- `extraFields` は `LocalGeneration` と同じキーで読み、`JournalAssistant` は変えない。
+- AgentRunKit の `ContentOnlyTerminatingClient`（package 可視）は `Agent.run` の終了判定にだけ効く（`docs/superpowers/specs/2026-10-18-phase0-5-model-adapters-design.md` の SDK 調査結果）。`JournalAssistant` は `Agent` を通らないので、大物モードでは関係しない。
+
+#### swift-transformers 1.3.5 の Tokenizers
+
+出典: 採用版の commit `48473106a93b2d8dfb114b82f0628ebbb71734e7` の `Sources/Tokenizers/Tokenizer.swift` を 2026-12-06 にブラウザで読んだ。`AutoTokenizer.swift` や `ChatTemplate.swift` という独立ファイルは無く、以下はすべて `Tokenizer.swift` 内の定義である。アプリのターゲットは既に `swift-transformers` の `Tokenizers` プロダクトをリンクしている（`project.yml` の `PocketAgent` の依存）。`MLXRuntime.swift` に `import Tokenizers` があり、ビルドが通っている。`project.yml` と `App/Package.resolved` は変えずに使える。
+- MLX の経路は Tokenizers を直接呼ばず、mlx-swift-lm の `loadModelContainer(from: directory, using: #huggingFaceTokenizerLoader())` 経由でローカルのディレクトリから読んでいる（`MLXRuntime.swift`）。このマクロの中身は読んでいない。
+- ローカルフォルダからの読み込み: `AutoTokenizer.from(modelFolder: URL, hubApi: HubApi = .shared, strict: Bool = true) async throws -> Tokenizer`。doc コメントに hubApi はローカル読み込みでは未使用と明記されており、通信を伴う設計ではない。同期・設定直渡し用に `from(tokenizerConfig: Config, tokenizerData: Config, strict: Bool = true) throws -> Tokenizer`（非 async、通信なし）もある。Hub からの取得用（通信あり）とは別物で、`from(pretrained: String, ...)` はダウンロードする。
+- チャットテンプレートの適用: `applyChatTemplate` はすべて `throws -> [Int]`（このコミットでは String を返す版は無い）。主なオーバーロードは `applyChatTemplate(messages: [Message])`（`addGenerationPrompt: true` で委譲）、`applyChatTemplate(messages:tools:)`、`applyChatTemplate(messages:tools:additionalContext:)`、フルコントロール版 `applyChatTemplate(messages:chatTemplate:addGenerationPrompt:truncation:maxLength:tools:additionalContext:)`。`Message = [String: any Sendable]`、`ToolSpec = [String: any Sendable]`。
+- テンプレートの指定: `ChatTemplateArgument` は `.literal(String)`（Jinja 文字列そのもの）と `.name(String)`（`tokenizer_config` に複数テンプレートがある場合の名前）の 2 ケース。`.default` は無い。`chatTemplate` を省略（nil）すると `tokenizer_config` から読む。`chat_template.jinja` を読むかと `tokenizer_config.json` の `chat_template` との優先順は、ソースの読み取りでは未確認のまま（`tokenizer_config` から読むことは分かるが、parts に含まれる `chat_template.jinja` との関係は不明）。
+- テンプレート変数（`enable_thinking` など）: 専用の引数や専用ケースは無く、`Tokenizer.swift` 内に `enable_thinking` という文字列も無い。渡す経路は `additionalContext: [String: any Sendable]?` で、実装は `["messages": messages, "add_generation_prompt": addGenerationPrompt, "tools": tools]` に `additionalContext` をマージして Jinja テンプレートを描画する。したがって `additionalContext: ["enable_thinking": false]` のように任意の変数を渡せる設計である（テンプレート側がその変数を参照することが前提）。Qwen3.6 のテンプレートが実際に `enable_thinking` を参照するかは、`chat_template.jinja` を読めていないので未確認。
+- EOS のトークン ID: `Tokenizer` / `TokenizingModel` プロトコルに `var eosToken: String?` と `var eosTokenId: Int?` がある（`PreTrainedTokenizer` は `model` へ委譲）。未設定時は nil。代替手段は `convertTokenToId(_ token: String) -> Int?`。`bosToken` / `bosTokenId`、`unknownToken` / `unknownTokenId` も同様のプロパティ対がある。`hasChatTemplate: Bool` もある。
+- `Tokenizer` プロトコルは `Sendable` を継承している（`public protocol Tokenizer: Sendable`）。
+
+#### 上流アプリのサンプリング既定値と停止条件
+
+- 上流アプリ（MovedStore、`apps/ios/`）のソースは手元に無い。スパイク S3 ではクローンして読んだが、リポジトリの URL とコミットは記録されておらず（1 章「上流の追随方針」）、クローンも残っていない。
+- `chat_template.jinja` は phone-small の parts に含まれる（3 章「段階 1 で確定した値」）が、この作業では取得できず、中身を読んでいない。Qwen3.6 の既定（`generation_config.json` など）も読めていない。
+- そのため、temperature・top-p・top-k・repetition penalty の上流の既定値、終了トークン（ID と文字列）、最大トークン数の上流の既定は、すべて未確認である。dmeng の `stepSample` がどのサンプリング設定を受けるかも未確認（S3 で分かっているのは関数名だけ）。
+- 当方のコードで分かっている値は、日誌の要約が今の端末内モデルに渡している `LocalGeneration` の値（上記）だけである。これは当方の値で、上流や Qwen3.6 の既定ではない。
+
+#### 3a-2・3a-3 での扱い
+
+- `BigModeTextClient` は、プロンプトの組み立て（チャットテンプレートとトークナイズ）と終了トークンの判定を、注入する小さなプロトコルの向こうに置く。3a-2 のテストは計画どおり偽のプロンプト構築と偽のエンジンで書く（Tokenizers の API は上記のとおり確認済みだが、テストは抽象の契約で書く）。
+- Tokenizers を使う具象の組み立て役は、3a-3 で書く。API は上記のとおり 2026-12-06 に確認済みで、3b への先送りは要らない。具象の組み立て役は `AutoTokenizer.from(modelFolder:)` で読み、`applyChatTemplate`（`additionalContext` に `enable_thinking` を渡す）と `eosTokenId` を使う。`chat_template.jinja` を読めていないので、テンプレートが `enable_thinking` を実際に参照するかは実機の確認の束で見る。
+- 停止条件は 2 つとし、どちらも 3a-2 のテストで確かめる。1 つは `extraFields` の `max_tokens`、もう 1 つは組み立て役が返す終了トークン ID の集合である。実際の ID はテストに書かない。
+- サンプリングは、上流の既定を読むまでは `extraFields`（`temperature`、`top_p`、`repetition_penalty`）をエンジンへ渡すだけにする。`stepSample` が受けない設定は `OnDeviceGeneration` と同じく捨て、捨てたことをコメントに書く。値そのものを大物モード用に変えるのは、上流の既定を読んでからにする。
+- thinking は、`additionalContext: ["enable_thinking": false]` でテンプレートへ渡せることは確認済みだが、Qwen3.6 のテンプレートがその変数を参照するかは未確認なので、出力から `<think>…</think>` を取り除く処理を必ず入れる（計画のテスト項目）。thinking が `max_tokens` の 512 を使い切る恐れ（`docs/decisions.md` の Qwen3 1.7B の見送り理由と同じ現象）があるかも未確認で、実機の確認の束で見る。
+
 ## 4. increased-memory-limit entitlement
 
 - 上流アプリは `com.apple.developer.kernel.increased-memory-limit` を device ビルドだけで使っており、phone-small の iPhone 15 Plus 実測 2.9GB はこの entitlement がある前提の値である（S3）。当方も足す。
@@ -422,6 +498,8 @@ Core の `JournalBackend` に `case bigLocal` を足し、`JournalModelRule.back
 - dmeng の上流リポジトリの URL、ピンにするコミット、タグの有無。CMake の成果物の形（静的ライブラリの本数、Metal シェーダが別ファイルか）。
 - 同梱の `Dmeng.swift` が Swift 6 の strict concurrency で通るか。
 - Qwen3.6 のチャットテンプレートで thinking を切れるか（`MLXModelRegistry` の Qwen3 1.7B にも「thinking 無効化が未確認」の注記がある）。
+  - 段階 3a で渡し方は確定（3a 章）。`additionalContext: ["enable_thinking": false]` で渡せる。テンプレートがその変数を実際に参照するかは、`chat_template.jinja` を読めていないので未確認。
+- 採用版の `LLMClient` の宣言全体、上流アプリのサンプリング既定値と停止条件（段階 3a でソースを読めなかった。3a 章）。swift-transformers 1.3.5 の Tokenizers の API（ローカル読み込み、チャットテンプレート、テンプレート変数、EOS）は 2026-12-06 に確認済み（3a 章）。
 - `dm_set_cache_bytes` で縮めたときの実際のメモリの減り方と、メモリ警告時の挙動。
 - `.dmeng/` の大きさと、`DiskSpaceRule` の余裕に収まるか。
 - 20GB 全体の SHA-256 照合にかかる時間。
