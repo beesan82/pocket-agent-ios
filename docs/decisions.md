@@ -479,3 +479,20 @@
 - 検証: スパイク S1〜S3 の結果は `docs/moe-streaming-spike-results-2026-12-05.md` に記録する。実機での確認は行わない（0.4。新しい宿題にせず、既存の実機確認の束に載せられる時まで保留）。
 - 影響要件: AGENT_REQUIREMENTS 版 1.1 第0章 0.2 / 0.3（例外の明示）
 - 状態: 採用（スパイク S1〜S3 を実施中。D の実装は未判断）
+
+## ADR-055 ストリーミング MoE の D（段階導入）の実装を始める（大物モード、D × B）
+- 背景:
+  - ADR-054 は、ストリーミング MoE（Qwen3.6-35B-A3B）について検討書の作成とスパイク S1〜S3 までを要件 0.2 / 0.3 の例外とし、D（段階導入）の実装着手は別途の所有者判断に留保した。
+  - スパイク S1〜S3 は完了した（`docs/moe-streaming-spike-results-2026-12-05.md`）。S1: SwiftletCore は CI で組み込み可（run 47471537654）。dmeng は上流の `Package.swift` が `unsafeFlags` を含むためリモート依存にできず、組み込みは (a) CMake ビルドから XCFramework を作るか、(b) ソースをベンダーするかの二択になる。S2: 20GB 級の DL 基盤の部品（`ManifestModelVerifier`、`HubModelDownloader.streamingGlobs` / `selectFiles(_:globs:)`、`DiskSpaceRule` の 20GB 級スケール確認）が揃い、CI はグリーン（run 47505955289）。S3: dmeng はエンジンと DL を分けられる（エンジンはローカルのモデルディレクトリを受けて開く）。公開 API はトークン単位（`prefill` / `step` / `stepSample` / `sync`）で、チャットテンプレート・トークナイザ・会話管理は含まない。上流アプリは `com.apple.developer.kernel.increased-memory-limit` entitlement を使っている。
+  - スパイクの PR #21 は 2026-12-06 に main へマージされた（merge commit 1396724）。
+- 決定:
+  - 所有者が 2026-12-06 に D の実装開始を決めた。ADR-054 の「D の実装着手は別途の所有者判断が必要」はこの決定で満たされた。本 ADR は ADR-054 の例外（要件 0.2 / 0.3）の範囲を、D の実装まで広げるものである。
+  - 構成は D × B とする。既定モデルは現行の小型モデル（Qwen2.5-1.5B、`MLXModelRegistry.default`）のまま変えず、Qwen3.6-35B-A3B は任意ダウンロードの「大物モード」として足す。既定を 35B に替える形は採らない。
+  - 土台は B（dmeng / prefetchable-store 方式）とする。A（Swiftlet）は採らない。主対象の iPhone 15 が A の想定下限に届かないためである。スパイクで得た A の知見は、スパイク結果の文書に記録として残す。A を採らないので、S1 で組み込み確認のためだけに足した SwiftletCore 依存（`project.yml` と `App/Package.resolved`）は、実装計画の段階 0 で外す。
+  - 設計制約を引き継ぐ: 録音・文字起こし中は大物モードを起動しない（ADR-054）。
+  - 大物モードの対象用途は、日誌の要約・整形（テキストを入れてテキストを出す）に限る。チャットとエージェント（ツール呼び出し）は対象外とする。dmeng にはツール呼び出しの口が無く、速度の面でも対話に耐えないためである（検討書 6.3 / 7 章）。
+  - 舵（文字起こし改善）の作業は、本件のために止めない・後回しにしない。
+  - 設計は `docs/superpowers/specs/2026-12-06-moe-big-mode-design.md`、実装計画は `docs/superpowers/plans/2026-12-06-moe-big-mode.md`。dmeng の組み込みは (a) XCFramework 化（ADR-051 の llama と同型）を採り、`ios-ci.yml` の変更は所有者が GitHub の Web UI で適用する（Muse GitHub App に Workflows 権限が無いため。ADR-051）。
+- 検証: 設計書と実装計画の作成をもって着手とする。各段階は CI で検証する（段階の切り方は実装計画）。実機での確認は段階ごとに積まず、既存の実機確認の束に 1 回分としてまとめる（要件 0.4）。
+- 影響要件: AGENT_REQUIREMENTS 版 1.1 第0章 0.2 / 0.3（例外の範囲を D の実装まで広げる）、0.4（実機確認は 1 回分に束ねる）、FR-02 / FR-03（モデル選択と利用可否の表示）、FR-14 / FR-15（端末内モデルのロード・解放、モデル資産管理）
+- 状態: 採用（設計中）
