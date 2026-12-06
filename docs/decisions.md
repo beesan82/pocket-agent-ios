@@ -494,5 +494,6 @@
   - 舵（文字起こし改善）の作業は、本件のために止めない・後回しにしない。
   - 設計は `docs/superpowers/specs/2026-12-06-moe-big-mode-design.md`、実装計画は `docs/superpowers/plans/2026-12-06-moe-big-mode.md`。dmeng の組み込みは (a) XCFramework 化（ADR-051 の llama と同型）を採り、`ios-ci.yml` の変更は所有者が GitHub の Web UI で適用する（Muse GitHub App に Workflows 権限が無いため。ADR-051）。
 - 検証: 設計書と実装計画の作成をもって着手とする。各段階は CI で検証する（段階の切り方は実装計画）。実機での確認は段階ごとに積まず、既存の実機確認の束に 1 回分としてまとめる（要件 0.4）。
+  - 段階 0（Task 0-1、SwiftletCore 依存の撤去）が完了した。PR #23（作業枝 feat/moe-big-mode-stage0）。project.yml から Swiftlet パッケージとターゲット依存を外し、App/Package.resolved から swiftlet / swift-nio / swift-atomics / swift-system の4ピンを外した（ピン17件→13件）。swift-nio / swift-atomics / swift-system が Swiftlet 由来であることは、Swiftlet（ピン留めリビジョン 36085b44）と他の直接依存の Package.swift を実読して確認した（EventSource 1.5.1 の swift-nio 依存は trait 条件付きで、現行の解決ではピンに現れない）。CI は、初回 run 47597824215 が Runtime パッケージテスト（本変更と無関係のステップ）で失敗したが、同一内容の再実行 run 47599143489 で全ステップ成功した。
 - 影響要件: AGENT_REQUIREMENTS 版 1.1 第0章 0.2 / 0.3（例外の範囲を D の実装まで広げる）、0.4（実機確認は 1 回分に束ねる）、FR-02 / FR-03（モデル選択と利用可否の表示）、FR-14 / FR-15（端末内モデルのロード・解放、モデル資産管理）
 - 状態: 採用（設計中）
