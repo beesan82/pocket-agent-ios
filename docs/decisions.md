@@ -499,3 +499,22 @@
   - 段階 3a の Task 3a-1（設計書 3a 章への追記）、Task 3a-2（RED）、Task 3a-3（GREEN）が完了した。PR #25（作業枝 feat/moe-big-mode-stage3a）。Task 3a-2 は `BigModeTextClientTests`（8本）と `BigModeRuntimeTests`（7本）を先に push し、CI run 47634686718 でアプリ単体テスト「Unit tests (iOS Simulator)」だけが failure（RED として設計どおり）。Task 3a-3 は `BigModeEngine` / `BigModeTextClient` / `BigModeRuntime` の 3 ファイルを実装し、CI run 47645714287 で全ステップ成功（build-and-test、success）。
 - 影響要件: AGENT_REQUIREMENTS 版 1.1 第0章 0.2 / 0.3（例外の範囲を D の実装まで広げる）、0.4（実機確認は 1 回分に束ねる）、FR-02 / FR-03（モデル選択と利用可否の表示）、FR-14 / FR-15（端末内モデルのロード・解放、モデル資産管理）
 - 状態: 採用（設計中）
+
+## ADR-056 大物モードのエンジン方式は dmeng を維持する（Corvelis は不採用）
+- 背景:
+  - ADR-055 で大物モードの土台を B（dmeng / prefetchable-store 方式）と決めた。その後、2026-12-06 に @AILogDev が llama.cpp 製の Swift パッケージ Corvelis/Qwen4-iPhone を公開し、段階 2（dmeng の XCFramework 化）に入る前に、所有者の指示で両方式の比較検討を行った（`docs/moe-engine-comparison-2026-12-07.md`）。
+  - 比較の推奨は dmeng 維持であり、所有者が 2026-12-07 にその推奨を採択した。本 ADR はその採択を記録する。
+- 決定:
+  - エンジン方式は dmeng（prefetchable-store を CMake から XCFramework 化する方式）を維持し、ADR-055 の計画どおり段階 2 へ進む。
+  - Corvelis/Qwen4-iPhone は不採用とする。理由の要約:
+    1. 6GB 機（iPhone 15 系）での動作証拠がない。検証は iPhone 17 Pro（12GB）のみで、著者自身が初版に「12GB の iPhone が要る」というゲートを入れていた。
+    2. Corvelis のランタイムは GGUF アーキテクチャ `qwen4exp`（Qwen4-35B-A3B）専用で、ADR-054 / 055 の対象モデル Qwen3.6-35B-A3B が読み込み時に弾かれて動かない。切り替えはエンジン交換ではなく対象モデルの交換を伴う。
+    3. ダウンロード容量が増える（phone-small 20.35GB に対して約 29.8GB）。あわせて段階 1 で作った資産と段階 3a のトークン単位プロトコルが Corvelis のメッセージ単位 API では作り直しになり、3b の RED テスト（PR #26）も流用できない。
+  - 再検討の条件は比較文書 7 章の 3 件とする:
+    1. 段階 2 で、(a) CMake からの XCFramework 化でも、(b) ソースのベンダーでも、device スライスの Metal 構成のビルドが CI で通らなかったとき。
+    2. Corvelis のリポジトリ（または第三者）が、6GB 機での動作記録を機種と数値つきで公開したとき。
+    3. phone-store / dmeng の上流が、当方のピンを取り直せない形で消えた、またはライセンスを変えたとき。
+  - PR #26（段階 3b の RED）はそのまま残し、段階 2 の完了後に 3b として進める。
+- 検証: 本 ADR と比較文書は docs のみの変更であり、CI は走らない（AGENTS.md の CI 対象外）。段階 2 以降の実装は各段階で CI により検証する。
+- 影響要件: ADR-055 の構成（D × B）を変更しない。AGENT_REQUIREMENTS への影響なし。
+- 状態: 採用
