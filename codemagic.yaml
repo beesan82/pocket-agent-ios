@@ -20,6 +20,8 @@ workflows:
       cache_paths:
         - Vendor/llama.xcframework
         - Vendor/.llama-xcframework-version
+        - Vendor/dmeng.xcframework
+        - Vendor/.dmeng-xcframework-version
     integrations:
       app_store_connect: Pocket Agent ASC
     environment:
@@ -38,6 +40,8 @@ workflows:
           xcrun -sdk iphoneos metal --version
       - name: Build llama.xcframework (llama.cpp b12224, ADR-051; skipped when cached)
         script: bash ci/build-llama-xcframework.sh
+      - name: Build dmeng.xcframework (prefetchable-store c391baa, ADR-055; skipped when cached)
+        script: bash ci/build-dmeng-xcframework.sh
       - name: Generate Xcode project (XcodeGen) with pinned packages
         script: |
           brew install xcodegen
