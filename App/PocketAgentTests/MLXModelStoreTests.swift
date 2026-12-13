@@ -146,9 +146,16 @@ struct MLXModelStoreTests {
         // Hugging Face siblings total (checked 2026-10-28); DiskSpaceRule needs 1.5x of this.
         #expect(model.approxBytes == 2_278_972_236)
         #expect(model.license == "Apache-2.0")
-        #expect(MLXModelRegistry.all.last == model)
+        #expect(MLXModelRegistry.selectable.last == model)
         #expect(MLXModelRegistry.model(id: model.id) == model)
         #expect(MLXModelRegistry.default == MLXModelRegistry.qwen25_1_5B)
+    }
+
+    @Test func registryKeepsGemmaInValidationOnly() {
+        let model = MLXModelRegistry.gemma4E2B
+        #expect(MLXModelRegistry.model(id: model.id) == model)
+        #expect(model.approxBytes == 2_647_072_660)
+        #expect(!MLXModelRegistry.selectable.contains(model))
     }
 
     @Test func downloadRefusedWhenDiskTooSmall() {
@@ -497,6 +504,7 @@ struct MLXModelStoreTests {
             HubModelDownloader.SnapshotFile(path: "config.json", size: 10),
             HubModelDownloader.SnapshotFile(path: "tokenizer.model", size: 20),
             HubModelDownloader.SnapshotFile(path: "special_tokens_map.json", size: 5),
+            HubModelDownloader.SnapshotFile(path: "chat_template.jinja", size: 12),
             HubModelDownloader.SnapshotFile(path: "README.md", size: 7),
             HubModelDownloader.SnapshotFile(path: "weights.gguf", size: 999),
             HubModelDownloader.SnapshotFile(path: ".gitattributes", size: 3),
@@ -508,6 +516,28 @@ struct MLXModelStoreTests {
             "model.safetensors", "config.json", "tokenizer.model", "special_tokens_map.json",
         ])
         #expect(selected.reduce(0) { $0 + $1.size } == 135)
+    }
+
+    @Test func selectFilesIncludesOnlyTheRootChatTemplateForGemma() {
+        let template = HubModelDownloader.SnapshotFile(path: "chat_template.jinja", size: 12)
+        let entries = [
+            template,
+            HubModelDownloader.SnapshotFile(path: "other.jinja", size: 8),
+            HubModelDownloader.SnapshotFile(path: "subdir/chat_template.jinja", size: 9),
+        ]
+
+        #expect(HubModelDownloader.selectFiles(entries, model: MLXModelRegistry.gemma4E2B) == [template])
+        #expect(HubModelDownloader.selectFiles(entries, model: model).isEmpty)
+    }
+
+    @Test func refreshChecksGemmaOnlyWhenRequested() {
+        let gemma = MLXModelRegistry.gemma4E2B
+        let store = makeStore(FakeDownloader(downloaded: [model.id, gemma.id]))
+
+        #expect(store.status(of: model) == .downloaded)
+        #expect(store.status(of: gemma) == .notDownloaded)
+        store.refresh(gemma)
+        #expect(store.status(of: gemma) == .downloaded)
     }
 
     @Test func selectFilesMatchesNestedPathsLikeTheSnapshotDid() {
