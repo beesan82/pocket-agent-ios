@@ -34,6 +34,9 @@ packages:
   swift-transformers:
     url: https://github.com/huggingface/swift-transformers
     exactVersion: 1.3.5
+  irodori-tts-coreml:
+    url: https://github.com/Corvelis/irodori-tts-coreml.git
+    exactVersion: 0.3.1
   PocketAgentCore:
     path: Packages/PocketAgentCore
   PocketAgentRuntime:
@@ -76,6 +79,8 @@ targets:
         product: HuggingFace
       - package: swift-transformers
         product: Tokenizers
+      - package: irodori-tts-coreml
+        product: IrodoriTTSV5
       - framework: Vendor/llama.xcframework
         embed: true
     settings:

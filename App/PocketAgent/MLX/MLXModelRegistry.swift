@@ -37,8 +37,17 @@ enum MLXModelRegistry {
         license: "Apache-2.0",
         notes: "上位候補（thinking なし）。iPhone 15 で速度・メモリ未測定（ADR-042）。")
 
+    static let gemma4E2B = MLXModelInfo(
+        id: "jorch/gemma-4-e2b-it-lm-4bit",
+        displayName: "Gemma 4 E2B（4bit・テキスト専用）",
+        revision: "main",
+        approxBytes: 2_647_072_660,
+        license: "Apache-2.0（Gemma 4）",
+        notes: "Irodori TTS との同時実行検証用（ADR-057）。")
+
     static let `default` = qwen25_1_5B
-    static let all: [MLXModelInfo] = [qwen25_1_5B, qwen3_1_7B, qwen3_4B]
+    static let selectable: [MLXModelInfo] = [qwen25_1_5B, qwen3_1_7B, qwen3_4B]
+    static let all = selectable + [gemma4E2B]
 
     static func model(id: String) -> MLXModelInfo? {
         all.first { $0.id == id }

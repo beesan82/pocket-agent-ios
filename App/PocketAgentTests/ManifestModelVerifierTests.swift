@@ -266,12 +266,13 @@ struct ManifestModelVerifierTests {
         #expect(selected.map(\.path) == ["model.qpack", "store/layer_00.bin"])
     }
 
-    @Test func defaultSelectFilesStillIgnoresStreamingFiles() {
+    @Test func defaultSelectFilesIgnoresStreamingAndTemplateFiles() {
         // The existing MLX path must not start fetching 20GB-class expert files.
         #expect(HubModelDownloader.globs == ["*.safetensors", "*.json", "*.txt", "*.model", "*.tiktoken"])
         let entries = [
             HubModelDownloader.SnapshotFile(path: "model.safetensors", size: 100),
             HubModelDownloader.SnapshotFile(path: "config.json", size: 10),
+            HubModelDownloader.SnapshotFile(path: "chat_template.jinja", size: 12),
             HubModelDownloader.SnapshotFile(path: "model.qpack", size: 1000),
             HubModelDownloader.SnapshotFile(path: "store/layer_00.bin", size: 2000),
             HubModelDownloader.SnapshotFile(path: "README.md", size: 7),

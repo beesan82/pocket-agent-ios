@@ -40,8 +40,9 @@ struct HubModelDownloader: ModelDownloading {
 
     /// The files the snapshot download would have fetched: glob-filtered with
     /// the same fnmatch semantics (flags 0, so "*" also crosses directories).
-    static func selectFiles(_ entries: [SnapshotFile]) -> [SnapshotFile] {
-        selectFiles(entries, globs: globs)
+    static func selectFiles(_ entries: [SnapshotFile], model: MLXModelInfo = MLXModelRegistry.default) -> [SnapshotFile] {
+        let modelGlobs = model.id == MLXModelRegistry.gemma4E2B.id ? globs + ["chat_template.jinja"] : globs
+        return selectFiles(entries, globs: modelGlobs)
     }
 
     static func selectFiles(_ entries: [SnapshotFile], globs: [String]) -> [SnapshotFile] {
@@ -73,7 +74,7 @@ struct HubModelDownloader: ModelDownloading {
         let entries = try await hub.listFiles(in: repo, kind: .model, revision: model.revision, recursive: true)
         let files = Self.selectFiles(entries.filter { $0.type == .file }.map {
             SnapshotFile(path: $0.path, size: Int64($0.effectiveSize ?? 0))
-        })
+        }, model: model)
         let totalWeight = files.reduce(Int64(0)) { $0 + max($1.size, 1) }
         let aggregate = Progress(totalUnitCount: max(totalWeight, 1))
         // Sampled like the snapshot download did: Progress is thread-safe to read.
@@ -99,7 +100,13 @@ struct HubModelDownloader: ModelDownloading {
     }
 
     func isDownloaded(_ model: MLXModelInfo, at base: URL) -> Bool {
-        ModelFileValidator.isComplete(at: Self.directory(of: model, at: base))
+        let directory = Self.directory(of: model, at: base)
+        if model.id == MLXModelRegistry.gemma4E2B.id {
+            let template = directory.appending(path: "chat_template.jinja")
+            guard let size = try? template.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size > 0 else { return false }
+        }
+        return ModelFileValidator.isComplete(at: directory)
     }
 
     func delete(_ model: MLXModelInfo, at base: URL) throws {
@@ -171,8 +178,8 @@ final class MLXModelStore {
         self.baseDirectory = baseDirectory
         self.defaults = defaults
         self.gate = gate
-        selected = defaults.string(forKey: Self.selectedModelKey).flatMap(MLXModelRegistry.model(id:))
-            ?? MLXModelRegistry.default
+        let selectedID = defaults.string(forKey: Self.selectedModelKey)
+        selected = MLXModelRegistry.selectable.first { $0.id == selectedID } ?? MLXModelRegistry.default
         refresh()
     }
 
@@ -180,11 +187,14 @@ final class MLXModelStore {
         statuses[model.id] ?? .notDownloaded
     }
 
-    /// Re-reads the files on disk for every model that is not downloading.
+    /// Re-reads the files on disk for models offered in the main app.
     func refresh() {
-        for model in MLXModelRegistry.all where model.id != writingModelID {
-            statuses[model.id] = downloader.isDownloaded(model, at: baseDirectory) ? .downloaded : .notDownloaded
-        }
+        for model in MLXModelRegistry.selectable { refresh(model) }
+    }
+
+    func refresh(_ model: MLXModelInfo) {
+        guard model.id != writingModelID else { return }
+        statuses[model.id] = downloader.isDownloaded(model, at: baseDirectory) ? .downloaded : .notDownloaded
     }
 
     func startDownload(

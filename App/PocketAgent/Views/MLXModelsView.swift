@@ -11,7 +11,7 @@ struct MLXModelsView: View {
 
     var body: some View {
         List {
-            ForEach(MLXModelRegistry.all) { model in
+            ForEach(MLXModelRegistry.selectable) { model in
                 row(model)
             }
             if let message = flow.message {
