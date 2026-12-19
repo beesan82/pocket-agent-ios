@@ -49,7 +49,8 @@ final class GemmaIrodoriValidationRun {
         var processPeak: UInt64?
         var mlxMax: Int64?
         var availableMin: Int64?
-        var memoryWarnings = 0
+        var memoryWarningPolicy = GemmaIrodoriMemoryWarningPolicy()
+        var memoryWarnings: Int { memoryWarningPolicy.count }
         var receivedChunkAfterSynthesisStarted = false
     }
 
@@ -61,11 +62,8 @@ final class GemmaIrodoriValidationRun {
     private(set) var measurements = Measurements()
 
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var container: ModelContainer?
     @ObservationIgnored private var synthesisEngine: IrodoriV5Engine?
-    @ObservationIgnored private var synthesisDirectory: URL?
     @ObservationIgnored private var releasingEngine: Task<Void, Never>?
-    @ObservationIgnored private var releaseOnFinish = false
     @ObservationIgnored private var synthesisStarted = false
     @ObservationIgnored private var player: ValidationAudioPlayer?
 
@@ -73,7 +71,6 @@ final class GemmaIrodoriValidationRun {
         guard !active else { return }
         active = true
         stopping = false
-        releaseOnFinish = false
         output = ""
         sentences = []
         measurements = Measurements()
@@ -81,11 +78,14 @@ final class GemmaIrodoriValidationRun {
         status = "準備中"
         task = Task {
             await releasingEngine?.value
+            var previousCacheLimit: Int?
             do {
                 try Task.checkCancellation()
                 runtime.unload()
                 await MLXLanguageModel.evictAll()
                 try Task.checkCancellation()
+                previousCacheLimit = Memory.cacheLimit
+                Memory.cacheLimit = 64 * 1024 * 1024
                 Memory.clearCache()
                 try await execute(prompt: prompt, voice: voice, gemma: gemma, irodori: irodori)
                 try Task.checkCancellation()
@@ -95,18 +95,24 @@ final class GemmaIrodoriValidationRun {
                     status = "実行に失敗しました。モデルとオーディオの状態を確認してください。"
                 }
             }
-            if Task.isCancelled { status = measurements.memoryWarnings > 0 ? "メモリ警告で停止" : "停止" }
+            if Task.isCancelled {
+                status = measurements.memoryWarningPolicy.didStop ? "メモリ警告で停止" : "停止"
+            }
+            stopping = true
 
             player?.stop()
             player = nil
             for index in sentences.indices where sentences[index].state != .finished {
                 sentences[index].state = .interrupted
             }
-            log.append(logLine())
-            if releaseOnFinish {
-                releaseModels()
-                await releasingEngine?.value
+            releaseModels()
+            await releasingEngine?.value
+            releasingEngine = nil
+            if let previousCacheLimit {
+                Memory.clearCache()
+                Memory.cacheLimit = previousCacheLimit
             }
+            log.append(logLine())
             stopping = false
             active = false
             task = nil
@@ -123,7 +129,6 @@ final class GemmaIrodoriValidationRun {
 
     func leave() {
         if active {
-            releaseOnFinish = true
             stop()
         } else {
             releaseModels()
@@ -135,9 +140,15 @@ final class GemmaIrodoriValidationRun {
             releaseModels()
             return
         }
-        measurements.memoryWarnings += 1
-        releaseOnFinish = true
-        stop()
+        guard !stopping else { return }
+        switch measurements.memoryWarningPolicy.record(at: ContinuousClock.now) {
+        case .clearCacheAndContinue:
+            Memory.clearCache()
+        case .countOnly:
+            break
+        case .stop:
+            stop()
+        }
     }
 
     func releaseModelsAndWait() async {
@@ -147,13 +158,8 @@ final class GemmaIrodoriValidationRun {
     }
 
     private func releaseModels() {
-        if container != nil {
-            container = nil
-            Memory.clearCache()
-        }
         if let engine = synthesisEngine {
             synthesisEngine = nil
-            synthesisDirectory = nil
             releasingEngine = Task { await engine.unload() }
         }
     }
@@ -173,27 +179,15 @@ final class GemmaIrodoriValidationRun {
             sampleMemory()
         }
 
-        let model: ModelContainer
-        if let container {
-            model = container
-        } else {
-            status = "Gemma を読み込み中"
-            let start = ContinuousClock.now
-            model = try await loadModelContainer(from: gemma, using: #huggingFaceTokenizerLoader())
-            try Task.checkCancellation()
-            measurements.load = Self.seconds(since: start)
-            container = model
-            sampleMemory()
-        }
+        status = "Gemma を読み込み中"
+        let start = ContinuousClock.now
+        let model = try await loadModelContainer(from: gemma, using: #huggingFaceTokenizerLoader())
+        try Task.checkCancellation()
+        measurements.load = Self.seconds(since: start)
+        sampleMemory()
 
-        let engine: IrodoriV5Engine
-        if let synthesisEngine, synthesisDirectory == irodori {
-            engine = synthesisEngine
-        } else {
-            engine = IrodoriV5Engine(modelDirectory: irodori)
-            synthesisEngine = engine
-            synthesisDirectory = irodori
-        }
+        let engine = IrodoriV5Engine(modelDirectory: irodori)
+        synthesisEngine = engine
         try Task.checkCancellation()
         let player = ValidationAudioPlayer()
         self.player = player
@@ -323,6 +317,9 @@ final class GemmaIrodoriValidationRun {
         add("mlx_max_bytes", measurements.mlxMax)
         add("available_min_bytes", measurements.availableMin)
         add("memory_warnings", measurements.memoryWarnings)
+        // 0 = no warning, 1 = continued after clearing the cache, 2 = stopped on a warning.
+        add("memory_warning_outcome",
+            measurements.memoryWarningPolicy.didStop ? 2 : (measurements.memoryWarnings > 0 ? 1 : 0))
         if measurements.receivedChunkAfterSynthesisStarted || measurements.tokens != nil {
             add("chunk_after_synthesis", measurements.receivedChunkAfterSynthesisStarted ? 1 : 0)
         }

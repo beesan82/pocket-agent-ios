@@ -335,3 +335,4 @@
 
 ### 実機で未検証（iPhone 17e / iPhone 15）
 - [ ] Gemma の生成と Irodori INT8 の合成・再生の重なり、速度、メモリ余裕、停止・解放の結果を佐事の 1 回分の確認にまとめて記録する。 [実機検証手順](verification/2026-12-13-gemma-irodori-voice-check.md)
+- [ ] iPhone 15 で同じ条件を再測定し、初回警告後の継続と測定ログの警告件数・段階を確認する（ADR-058）。 [実機検証手順](verification/2026-12-13-gemma-irodori-voice-check.md)

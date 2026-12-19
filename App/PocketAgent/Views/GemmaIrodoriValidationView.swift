@@ -162,6 +162,10 @@ struct GemmaIrodoriValidationView: View {
             Button("停止", role: .destructive) { run.stop() }
                 .disabled(!run.active || run.stopping)
             Text(run.status).font(.subheadline)
+            if run.active && !run.stopping && run.measurements.memoryWarnings > 0 {
+                Text("メモリ警告1回目・キャッシュを空けて継続中")
+                    .font(.subheadline)
+            }
         } header: {
             Text("実行")
         } footer: {
