@@ -33,7 +33,7 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -58,6 +58,18 @@ jobs:
       - name: Build llama.xcframework (llama.cpp b12224, ADR-051)
         if: ${{ !inputs.packages_only }}
         run: bash ci/build-llama-xcframework.sh
+
+      - name: Restore dmeng.xcframework cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            Vendor/dmeng.xcframework
+            Vendor/.dmeng-xcframework-version
+          key: dmeng-xcframework-v1-${{ hashFiles('ci/build-dmeng-xcframework.sh') }}
+
+      - name: Build dmeng.xcframework (prefetchable-store, ADR-055)
+        if: ${{ !inputs.packages_only }}
+        run: bash ci/build-dmeng-xcframework.sh
 
       - name: Core package tests
         working-directory: Packages/PocketAgentCore
