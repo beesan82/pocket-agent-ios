@@ -79,7 +79,10 @@ targets:
       - framework: Vendor/llama.xcframework
         embed: true
       - framework: Vendor/dmeng.xcframework
-        embed: true
+        embed: false
+      - sdk: libc++.tbd
+      - sdk: Metal.framework
+      - sdk: Foundation.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.beesan82.pocketagent
@@ -103,6 +106,9 @@ targets:
       - target: PocketAgent
       - framework: Vendor/dmeng.xcframework
         embed: false
+      - sdk: libc++.tbd
+      - sdk: Metal.framework
+      - sdk: Foundation.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.beesan82.pocketagent.tests
