@@ -78,6 +78,8 @@ targets:
         product: Tokenizers
       - framework: Vendor/llama.xcframework
         embed: true
+      - framework: Vendor/dmeng.xcframework
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.beesan82.pocketagent
@@ -99,6 +101,8 @@ targets:
       - App/PocketAgentTests
     dependencies:
       - target: PocketAgent
+      - framework: Vendor/dmeng.xcframework
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.beesan82.pocketagent.tests
