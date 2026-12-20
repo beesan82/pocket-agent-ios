@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import PocketAgentCore
@@ -11,12 +12,64 @@ struct MLXUnsupportedOnSimulator: Error {}
 /// The model id is not a Hugging Face repo id ("owner/name"), so nothing can be downloaded.
 struct MLXModelIDInvalid: Error {}
 
+private struct IncompleteGemmaDownload: Error {}
+
+private struct MLXDownloadInsufficientSpace: Error {
+    let requiredBytes: Int64
+}
+
 protocol ModelDownloading: Sendable {
     func download(
-        _ model: MLXModelInfo, to base: URL, progress: @escaping @Sendable (Double) -> Void
+        _ model: MLXModelInfo, to base: URL, freeBytes: Int64, progress: @escaping @Sendable (Double) -> Void
     ) async throws
     func isDownloaded(_ model: MLXModelInfo, at base: URL) -> Bool
     func delete(_ model: MLXModelInfo, at base: URL) throws
+}
+
+enum ModelDownloadResume {
+    enum Digest: Equatable, Sendable {
+        case sha256(String)
+        case gitBlob(String)
+    }
+
+    static func diskSpaceShortfall(
+        freeBytes: Int64, modelBytes: Int64, reusedBytes: Int64, pendingBytes: Int64
+    ) -> Int64? {
+        let bytes = reusedBytes == 0 ? modelBytes : pendingBytes
+        let required = DiskSpaceRule.requiredBytes(modelBytes: bytes)
+        return freeBytes < required ? required : nil
+    }
+
+    static func canReuse(at url: URL, expectedSize: Int64, digest: Digest?) -> Bool {
+        guard expectedSize > 0, let digest,
+              let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              info.isRegularFile == true, info.isSymbolicLink == false,
+              let size = info.fileSize, Int64(size) == expectedSize
+        else { return false }
+
+        switch digest {
+        case let .sha256(expected):
+            return (try? hash(at: url, with: SHA256())) == expected.lowercased()
+        case let .gitBlob(expected):
+            // Git hashes the object header before the file bytes.
+            var hasher = Insecure.SHA1()
+            hasher.update(data: Data("blob \(expectedSize)\0".utf8))
+            return (try? hash(at: url, with: hasher)) == expected.lowercased()
+        }
+    }
+
+    private static func hash<H: HashFunction>(at url: URL, with initialHasher: H) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = initialHasher
+        while try autoreleasepool(invoking: {
+            try Task.checkCancellation()
+            guard let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty else { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 /// Files live where swift-transformers' `HubApi` put them in earlier builds: `base/models/<repo id>`,
@@ -27,6 +80,18 @@ struct HubModelDownloader: ModelDownloading {
     /// the existing MLX download must not start fetching 20GB-class expert files.
     static let streamingGlobs = ["*.qpack", "*.bin"]
 
+    // Allow long gaps between incoming data on unstable mobile connections.
+    private static let requestTimeout: TimeInterval = 3_600
+    // Give multi-GB files up to a day to finish on slow mobile connections.
+    private static let resourceTimeout: TimeInterval = 86_400
+
+    static func makeSessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
+        return configuration
+    }
+
     static func directory(of model: MLXModelInfo, at base: URL) -> URL {
         base.appending(path: "models", directoryHint: .isDirectory)
             .appending(path: model.id, directoryHint: .isDirectory)
@@ -36,6 +101,13 @@ struct HubModelDownloader: ModelDownloading {
     struct SnapshotFile: Equatable, Sendable {
         let path: String
         let size: Int64
+        let digest: ModelDownloadResume.Digest?
+
+        init(path: String, size: Int64, digest: ModelDownloadResume.Digest? = nil) {
+            self.path = path
+            self.size = size
+            self.digest = digest
+        }
     }
 
     /// The files the snapshot download would have fetched: glob-filtered with
@@ -52,7 +124,7 @@ struct HubModelDownloader: ModelDownloading {
     }
 
     func download(
-        _ model: MLXModelInfo, to base: URL, progress: @escaping @Sendable (Double) -> Void
+        _ model: MLXModelInfo, to base: URL, freeBytes: Int64, progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         #if targetEnvironment(simulator)
         throw MLXUnsupportedOnSimulator()
@@ -68,15 +140,53 @@ struct HubModelDownloader: ModelDownloading {
         // No cache, and no snapshot: the snapshot API of swift-huggingface 0.13.0
         // throws after a successful download when the client has no cache
         // (ADR-052). Fetch the same file set file by file instead.
-        let hub = HubClient(cache: nil)
+        let session = URLSession(configuration: Self.makeSessionConfiguration())
+        defer { session.finishTasksAndInvalidate() }
+        let hub = HubClient(session: session, cache: nil)
         let directory = Self.directory(of: model, at: base)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let entries = try await hub.listFiles(in: repo, kind: .model, revision: model.revision, recursive: true)
-        let files = Self.selectFiles(entries.filter { $0.type == .file }.map {
-            SnapshotFile(path: $0.path, size: Int64($0.effectiveSize ?? 0))
+        let isGemma = model.id == MLXModelRegistry.gemma4E2B.id
+        let files = Self.selectFiles(entries.filter { $0.type == .file }.map { entry in
+            let digest: ModelDownloadResume.Digest?
+            if let lfs = entry.lfs {
+                let oid: String? = lfs.oid
+                digest = oid.map(ModelDownloadResume.Digest.sha256)
+            } else {
+                let oid: String? = entry.oid
+                digest = oid.map(ModelDownloadResume.Digest.gitBlob)
+            }
+            return SnapshotFile(path: entry.path, size: Int64(entry.effectiveSize ?? 0), digest: digest)
         }, model: model)
         let totalWeight = files.reduce(Int64(0)) { $0 + max($1.size, 1) }
         let aggregate = Progress(totalUnitCount: max(totalWeight, 1))
+        var pendingFiles: [SnapshotFile] = []
+        var reusedPaths: [String] = []
+        for file in files {
+            try Task.checkCancellation()
+            if isGemma && ModelDownloadResume.canReuse(
+                at: directory.appending(path: file.path), expectedSize: file.size, digest: file.digest
+            ) {
+                reusedPaths.append(file.path)
+                aggregate.completedUnitCount += file.size
+            } else {
+                pendingFiles.append(file)
+            }
+        }
+        try Task.checkCancellation()
+        if isGemma {
+            let knownPendingBytes = pendingFiles.reduce(Int64(0)) { $0 + max(0, $1.size) }
+            let reusedBytes = aggregate.completedUnitCount
+            let pendingBytes = pendingFiles.allSatisfy { $0.size > 0 }
+                ? knownPendingBytes : max(knownPendingBytes, model.approxBytes - reusedBytes)
+            if let required = ModelDownloadResume.diskSpaceShortfall(
+                freeBytes: freeBytes, modelBytes: model.approxBytes,
+                reusedBytes: reusedBytes, pendingBytes: pendingBytes
+            ) {
+                throw MLXDownloadInsufficientSpace(requiredBytes: required)
+            }
+        }
+        progress(aggregate.fractionCompleted)
         // Sampled like the snapshot download did: Progress is thread-safe to read.
         let sampler = Task {
             while !Task.isCancelled {
@@ -85,7 +195,8 @@ struct HubModelDownloader: ModelDownloading {
             }
         }
         defer { sampler.cancel() }
-        for file in files {
+        for file in pendingFiles {
+            try Task.checkCancellation()
             let destination = directory.appending(path: file.path)
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -95,18 +206,43 @@ struct HubModelDownloader: ModelDownloading {
                 at: file.path, from: repo, to: destination,
                 kind: .model, revision: model.revision, progress: child)
         }
+        if isGemma {
+            try Task.checkCancellation()
+            guard try Self.validateGemmaDownload(at: directory, reusedPaths: reusedPaths) else {
+                throw IncompleteGemmaDownload()
+            }
+        }
         progress(1)
         #endif
     }
 
+    static func validateGemmaDownload(at directory: URL, reusedPaths: [String]) throws -> Bool {
+        guard !isGemmaComplete(at: directory) else { return true }
+        for path in reusedPaths {
+            let file = directory.appending(path: path)
+            let valid = path == "chat_template.jinja"
+                ? ModelFileValidator.hasChatTemplate(at: file)
+                : ModelFileValidator.isStructurallyValid(at: file, in: directory)
+            if !valid {
+                do {
+                    try FileManager.default.removeItem(at: file)
+                } catch CocoaError.fileNoSuchFile {
+                    // Already gone.
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isGemmaComplete(at directory: URL) -> Bool {
+        ModelFileValidator.hasChatTemplate(at: directory.appending(path: "chat_template.jinja"))
+            && ModelFileValidator.isComplete(at: directory)
+    }
+
     func isDownloaded(_ model: MLXModelInfo, at base: URL) -> Bool {
         let directory = Self.directory(of: model, at: base)
-        if model.id == MLXModelRegistry.gemma4E2B.id {
-            let template = directory.appending(path: "chat_template.jinja")
-            guard let size = try? template.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                  size > 0 else { return false }
-        }
-        return ModelFileValidator.isComplete(at: directory)
+        return model.id == MLXModelRegistry.gemma4E2B.id
+            ? Self.isGemmaComplete(at: directory) : ModelFileValidator.isComplete(at: directory)
     }
 
     func delete(_ model: MLXModelInfo, at base: URL) throws {
@@ -140,6 +276,7 @@ final class MLXModelStore {
 
     static let selectedModelKey = "pocketagent.mlxModel"
     static let downloadFailedText = "モデルをダウンロードできませんでした。通信状態を確認して、もう一度お試しください。"
+    static let gemmaDownloadFailedText = "モデルをダウンロードできませんでした。再試行時に取得済みのファイルがあれば、再利用して続きから進みます。Wi-Fi の利用をおすすめします。"
     static let deleteFailedText = "モデルを削除できませんでした。"
 
     /// Pure derivation from `URL.applicationSupportDirectory`; touches no actor state, so
@@ -202,8 +339,12 @@ final class MLXModelStore {
     ) -> StartResult {
         guard activeTask == nil else { return .busy }
         guard !gate.isActive(.big) else { return .busy }
-        guard DiskSpaceRule.canDownload(modelBytes: model.approxBytes, freeBytes: freeBytes) else {
-            return .refusedDiskSpace(requiredBytes: DiskSpaceRule.requiredBytes(modelBytes: model.approxBytes))
+        let directory = HubModelDownloader.directory(of: model, at: baseDirectory)
+        let mayResume = model.id == MLXModelRegistry.gemma4E2B.id
+            && FileManager.default.fileExists(atPath: directory.path)
+        let required = DiskSpaceRule.requiredBytes(modelBytes: model.approxBytes)
+        if !mayResume && freeBytes < required {
+            return .refusedDiskSpace(requiredBytes: required)
         }
         if isExpensiveNetwork && !confirmed { return .needsConfirmation }
 
@@ -219,7 +360,7 @@ final class MLXModelStore {
         activeTask = Task {
             let outcome: Result<Void, any Error>
             do {
-                try await downloader.download(model, to: base) { value in
+                try await downloader.download(model, to: base, freeBytes: freeBytes) { value in
                     Task { @MainActor in self.applyProgress(value, token: token, modelID: model.id) }
                 }
                 outcome = .success(())
@@ -295,8 +436,13 @@ final class MLXModelStore {
         switch outcome {
         case .success where downloader.isDownloaded(model, at: baseDirectory):
             statuses[model.id] = .downloaded
+        case .failure(let error as MLXDownloadInsufficientSpace):
+            statuses[model.id] = .failed(
+                ModelUnavailableReason.insufficientDiskSpace(requiredBytes: error.requiredBytes).userMessage)
         case .success, .failure:
-            statuses[model.id] = .failed(Self.downloadFailedText)
+            let message = model.id == MLXModelRegistry.gemma4E2B.id
+                ? Self.gemmaDownloadFailedText : Self.downloadFailedText
+            statuses[model.id] = .failed(message)
         }
     }
 

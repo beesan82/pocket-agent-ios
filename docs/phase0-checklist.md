@@ -335,3 +335,4 @@
 
 ### 実機で未検証（iPhone 17e / iPhone 15）
 - [ ] Gemma の生成と Irodori INT8 の合成・再生の重なり、速度、メモリ余裕、停止・解放の結果を佐事の 1 回分の確認にまとめて記録する。 [実機検証手順](verification/2026-12-13-gemma-irodori-voice-check.md)
+- [ ] FR-15 の回線切断後の表示、再開、取得完了を同じ実機確認で記録する。 [再開の確認手順](verification/2026-12-13-gemma-irodori-voice-check.md#ダウンロードの再開fr-15)

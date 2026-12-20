@@ -62,7 +62,7 @@ final class FakeDownloader: ModelDownloading, @unchecked Sendable {
     }
 
     func download(
-        _ model: MLXModelInfo, to _: URL, progress: @escaping @Sendable (Double) -> Void
+        _ model: MLXModelInfo, to _: URL, freeBytes _: Int64, progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         lock.withLock { _downloadCalls += 1 }
         for step in steps { progress(step) }
@@ -92,7 +92,7 @@ private final class DelayedFileDownloader: ModelDownloading, @unchecked Sendable
     private let hub = HubModelDownloader()
 
     func download(
-        _ model: MLXModelInfo, to base: URL, progress: @escaping @Sendable (Double) -> Void
+        _ model: MLXModelInfo, to base: URL, freeBytes _: Int64, progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         let directory = HubModelDownloader.directory(of: model, at: base)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -208,6 +208,18 @@ struct MLXModelStoreTests {
         await store.waitForDownload()
 
         #expect(store.status(of: model) == .failed(MLXModelStore.downloadFailedText))
+    }
+
+    @Test func gemmaDownloadFailureShowsResumeText() async {
+        let gemma = MLXModelRegistry.gemma4E2B
+        let downloader = FakeDownloader(fails: true)
+        let store = makeStore(downloader)
+
+        _ = store.startDownload(gemma, freeBytes: plenty, isExpensiveNetwork: false)
+        downloader.release()
+        await store.waitForDownload()
+
+        #expect(store.status(of: gemma) == .failed(MLXModelStore.gemmaDownloadFailedText))
     }
 
     @Test func cancelLeavesNotDownloaded() async throws {
@@ -491,12 +503,83 @@ struct MLXModelStoreTests {
         let model = model
         await #expect(throws: MLXUnsupportedOnSimulator.self) {
             try await HubModelDownloader().download(
-                model, to: FileManager.default.temporaryDirectory, progress: { _ in })
+                model, to: FileManager.default.temporaryDirectory, freeBytes: plenty, progress: { _ in })
         }
         #endif
     }
 
     // MARK: - Snapshot file selection (ADR-052)
+
+    @Test func resumeRejectsSameSizeCorruptionAndReusesTheReplacement() throws {
+        try withValidModel { _, directory in
+            let file = directory.appending(path: "config.json")
+            let digest = ModelDownloadResume.Digest.sha256(
+                "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a")
+            try Data("[]".utf8).write(to: file)
+            #expect(!ModelDownloadResume.canReuse(at: file, expectedSize: 2, digest: digest))
+            try Data("{}".utf8).write(to: file)
+            #expect(ModelDownloadResume.canReuse(at: file, expectedSize: 2, digest: digest))
+            #expect(!ModelDownloadResume.canReuse(at: file, expectedSize: 3, digest: digest))
+            #expect(!ModelDownloadResume.canReuse(at: file, expectedSize: 2, digest: nil))
+        }
+    }
+
+    @Test func resumeChecksGitBlobOIDForNonLFSFiles() throws {
+        try withValidModel { _, directory in
+            let file = directory.appending(path: "config.json")
+            let digest = ModelDownloadResume.Digest.gitBlob("9e26dfeeb6e641a33dae4961196235bdb965b21b")
+            #expect(ModelDownloadResume.canReuse(at: file, expectedSize: 2, digest: digest))
+            try Data("[]".utf8).write(to: file)
+            #expect(!ModelDownloadResume.canReuse(at: file, expectedSize: 2, digest: digest))
+        }
+    }
+
+    @Test func gemmaRecoversFromSameSizeStructuralCorruption() throws {
+        try withValidModel { _, directory in
+            let config = directory.appending(path: "config.json")
+            let template = directory.appending(path: "chat_template.jinja")
+            let weights = directory.appending(path: "model.safetensors")
+            let tokenizer = directory.appending(path: "tokenizer.json")
+            let originalConfig = try Data(contentsOf: config)
+            let invalidConfig = Data("[]".utf8)
+            #expect(invalidConfig.count == originalConfig.count)
+            try invalidConfig.write(to: config)
+            try Data().write(to: template)
+            try Data("[]".utf8).write(to: tokenizer)
+
+            #expect(try !HubModelDownloader.validateGemmaDownload(
+                at: directory, reusedPaths: ["config.json", "chat_template.jinja", "model.safetensors"]))
+            #expect(!FileManager.default.fileExists(atPath: config.path))
+            #expect(!FileManager.default.fileExists(atPath: template.path))
+            #expect(FileManager.default.fileExists(atPath: weights.path))
+            #expect(FileManager.default.fileExists(atPath: tokenizer.path))
+
+            try originalConfig.write(to: config)
+            try Data("{{ messages }}".utf8).write(to: template)
+            try Data(validTokenizer.utf8).write(to: tokenizer)
+            #expect(try HubModelDownloader.validateGemmaDownload(at: directory, reusedPaths: ["model.safetensors"]))
+        }
+    }
+
+    @Test func resumeCapacityUsesRemainingBytesAndAcceptsTheExactBoundary() {
+        #expect(ModelDownloadResume.diskSpaceShortfall(
+            freeBytes: 149, modelBytes: 100, reusedBytes: 0, pendingBytes: 100) == 150)
+        #expect(ModelDownloadResume.diskSpaceShortfall(
+            freeBytes: 150, modelBytes: 100, reusedBytes: 0, pendingBytes: 100) == nil)
+        #expect(ModelDownloadResume.diskSpaceShortfall(
+            freeBytes: 14, modelBytes: 100, reusedBytes: 90, pendingBytes: 10) == 15)
+        #expect(ModelDownloadResume.diskSpaceShortfall(
+            freeBytes: 15, modelBytes: 100, reusedBytes: 90, pendingBytes: 10) == nil)
+        #expect(ModelDownloadResume.diskSpaceShortfall(
+            freeBytes: 0, modelBytes: 100, reusedBytes: 100, pendingBytes: 0) == nil)
+    }
+
+    @Test func hubDownloadSessionConfigurationAllowsSlowTransfers() {
+        let configuration = HubModelDownloader.makeSessionConfiguration()
+
+        #expect(configuration.timeoutIntervalForRequest == 3_600)
+        #expect(configuration.timeoutIntervalForResource == 86_400)
+    }
 
     @Test func selectFilesKeepsModelFilesOnly() {
         let entries = [
