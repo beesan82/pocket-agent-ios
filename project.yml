@@ -87,6 +87,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.beesan82.pocketagent
         GENERATE_INFOPLIST_FILE: YES
+        # dmeng simulator slice is arm64-only, ADR-055
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         INFOPLIST_KEY_CFBundleDisplayName: Pocket Agent
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
@@ -113,6 +115,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.beesan82.pocketagent.tests
         GENERATE_INFOPLIST_FILE: YES
+        # dmeng simulator slice is arm64-only, ADR-055
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
 
 schemes:
   PocketAgent:
