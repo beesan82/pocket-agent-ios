@@ -61,8 +61,8 @@
 - 先に書く失敗テスト: `DmengLinkTests`（手順 3 で push する。リンク前は `import dmeng` が解決できずテストターゲットのコンパイルが失敗するので、これが RED になる）。
   - C API の関数が呼べること。引数なしで呼べる関数（版の取得など）が `dmeng_c.h` にあればそれを呼んで結果が空でないことを確かめ、無ければ存在しないディレクトリでモデルを開いてエラーが返ることを確かめる。どちらにするかは `dmeng_c.h` を読んで決める（推測で書かない）。
 - CI での確認: 手順 2 の run で `Build dmeng.xcframework` ステップが成功し、所要時間を記録する。手順 3 の run でシミュレータ・実機の両ビルドとアプリ単体テストが成功する。2 回目以降の run でキャッシュが当たり、ビルドステップが「already present」で終わる。Codemagic のビルドはこの段階では起動しない（段階 6 でまとめて確かめる）。
-- [ ] Task 2-1: ピンと CMake の成果物の形を確定して設計書に追記する。
-- [ ] Task 2-2: スクリプトと `codemagic.yaml` の変更を作業枝に push する（CI はグリーンのまま）。
+- [x] Task 2-1: ピンと CMake の成果物の形を確定して設計書に追記する。（2026-12-07 完了。ピン `c391baa73a53d4b26df27a213e616c9d029dcf3d` と CMake の成果物の形（静的ライブラリ 4 本、metallib なし）を確定し、設計書 1 章「段階 2 で確定した値」に追記した。）
+- [x] Task 2-2: スクリプトと `codemagic.yaml` の変更を作業枝に push する（CI はグリーンのまま）。（2026-12-07 完了。PR #28（作業枝 feat/moe-big-mode-stage2）。CI run 47833541749 で全ステップ成功（build-and-test、success）。スクリプトはまだどこからも呼ばれていない。）
 - [ ] Task 2-3（所有者）: 作業枝に `ios-ci.yml` の差分を Web UI でコミットしてもらう。エージェントは差分（設計書 2 章）をそのまま渡す。
 - [ ] Task 2-4: スクリプトが CI で成功するまで作業枝で直す。初回ビルドの所要時間を ADR-055 に記録する。
 - [ ] Task 2-5（RED → GREEN）: `DmengLinkTests` を先に push してリンク前の失敗を確かめてから、`project.yml` のリンクと `Dmeng.swift` を push し、全ステップ成功を確かめてマージする。
@@ -90,8 +90,8 @@
 - 変更ファイル（追加）: `App/PocketAgent/BigMode/DmengBigModeEngine.swift`（全体を `#if canImport(dmeng)` で囲む。実機では Metal を使い、シミュレータでは `simulatorUnsupported` を返す）、`App/PocketAgentTests/DmengBigModeEngineTests.swift`。
 - 先に書く失敗テスト: モデルディレクトリが無いときに「未ダウンロード」のエラー。壊れたファイル（中身の無いファイル）で「ロード失敗」のエラー。既定のディレクトリが `BigModelStore` の保存先と一致する。実モデルがある場合だけ、短い日本語の要約が空でなく返る統合テスト（CI では素通り。`LlamaCppPlamoEngineTests` の前例どおり）。
 - CI での確認: RED はアプリ単体テストだけの失敗。GREEN は全ステップ成功。
-- [ ] Task 3b-1（RED）: テストを push して失敗を確かめる。
-- [ ] Task 3b-2（GREEN）: 実装し、全ステップ成功を確かめてマージする。
+- [x] Task 3b-1（RED）: テストを push して失敗を確かめる。（2026-12-07 完了。PR #26（作業枝 feat/moe-big-mode-stage3b）。CI run 47660751793 で「Unit tests (iOS Simulator)」だけが failure、他は全て success。）
+- [ ] Task 3b-2（GREEN）: 実装し、全ステップ成功を確かめてマージする。（2026-12-07 時点で着手不可。段階 2 の dmeng XCFramework（`Vendor/dmeng.xcframework` と `import dmeng`）が無いと実装できない。段階 2 には着手しない指示のため、このまま待つ。）
 
 ## 段階 4: 日誌の要約への接続と排他
 

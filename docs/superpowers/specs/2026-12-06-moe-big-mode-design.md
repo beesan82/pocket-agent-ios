@@ -100,6 +100,20 @@ Swift 側は、同梱の `DmengKit/Dmeng.swift` をピン留めコミットか�
 
 `codemagic.yaml` はワークフローファイルではないので、エージェントが通常のコミットで変えられる。`cache_paths` に `Vendor/dmeng.xcframework` と `Vendor/.dmeng-xcframework-version` を足し、llama のビルドの直後に `bash ci/build-dmeng-xcframework.sh` のステップを足す。`max_build_duration: 90` で llama と dmeng の初回ビルドが両方収まるかは未確認で、超えた場合は値を上げる。
 
+### 段階 2 で確定した値（2026-12-07）
+
+2026-12-07 に上流をクローンして読んだ結果である。
+
+- 上流リポジトリは https://github.com/jalenluorion/prefetchable-store である（モデル側 HF リポジトリの README が一次情報）。
+- 上流にタグは無い。ピンは `c391baa73a53d4b26df27a213e616c9d029dcf3d` で、2026-12-03 の main HEAD である。スパイク S3 が読んだ 2026-12-05 時点の main もこのコミットで、2026-12-07 時点でも HEAD のまま。上の「上流の追随方針」の「タグが無ければスパイクで読んだ時点に近いコミット」に当たる。
+- CMake の成果物は静的ライブラリ 4 本（`msfmt`、`dmengcore`、`dmengserve`、`dmeng_c`）である。C API の境界は `dmeng_c` で、`dmengserve` と `dmengcore` を PUBLIC リンクし、`dmengcore` は `msfmt` を PUBLIC リンクする。スクリプトは `dmeng_c` ターゲットだけをビルドし（実行ファイル群は作らない）、スライスごとに 4 本を `libtool -static` で `libdmeng.a` 1 本にまとめる。
+- `DM_METAL` は CMake の option で、APPLE では既定で ON になる。スクリプトは device で `-DDM_METAL=ON` を明示し、simulator は上流の既定のままにする。
+- Metal シェーダは `src/core/gpu_gemm.mm` に文字列で埋め込まれ、実行時にコンパイルされる。別ファイルの metallib は無いので、アプリのリソースとして同梱するものは無い。
+- 公開ヘッダは `bindings/c/public/dmeng_c.h`（359 行。`bindings/c/dmeng_c.h` と同一）。XCFramework の headers にはこれと `module.modulemap`（モジュール名 `dmeng`）を置く。
+- ピン時点で `src/`・`bindings/`・`include/` に URLSession、ソケット、curl などの通信 API の呼び出しは無い。スクリプトは取得後・ビルド前に同じ範囲を grep し、見つかったら失敗させる（上の「ビルドスクリプト」では「ビルド後」と書いたが、ビルドの前に確かめる形にした）。
+
+注意点: `DM_ARCH` は CACHE 変数で、既定は `-mcpu=apple-m4` である。これが iPhone 15 の A16 で安全か（M4 世代の命令が A16 で動かない恐れが無いか）は未確認である。スクリプトでは既定のまま触らず、Task 2-4 の CI ビルドと段階 6 の実機確認で確かめる。
+
 ## 2. オーナーが GitHub Web UI で適用する変更
 
 `.github/workflows/ios-ci.yml` の変更は、Muse GitHub App に Workflows 権限が無く API 経由では行えない（ADR-051、403 Resource not accessible by integration）。この節の変更だけは所有者が GitHub の Web UI で適用する。それ以外の変更（スクリプト、`project.yml`、`codemagic.yaml`、Swift コード）はエージェントが行う。
