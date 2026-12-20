@@ -23,17 +23,51 @@ enum ModelFileValidator {
         // A missing shard must not be hidden by another valid .safetensors file.
         var indexedFiles = Set<String>()
         for index in files where index.lastPathComponent.hasSuffix(".safetensors.index.json") {
-            guard let object = jsonObject(at: index),
-                  let map = object["weight_map"] as? [String: String], !map.isEmpty
-            else { return false }
+            guard let map = weightMap(at: index) else { return false }
             for (tensor, file) in map {
-                guard !file.contains("/"), !file.contains("\\"),
-                      tensorsByFile[file]?.contains(tensor) == true
+                guard tensorsByFile[file]?.contains(tensor) == true
                 else { return false }
                 indexedFiles.insert(file)
             }
         }
         return numberedShardsAreComplete(weights, indexedFiles: indexedFiles)
+    }
+
+    static func hasChatTemplate(at url: URL) -> Bool {
+        guard let data = boundedData(at: url), let text = String(data: data, encoding: .utf8) else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Checks a reused file in isolation. An absent or damaged companion should
+    /// not cause an otherwise valid file to be discarded.
+    static func isStructurallyValid(at url: URL, in directory: URL) -> Bool {
+        switch url.lastPathComponent {
+        case "tokenizer.json":
+            return hasTokenizerVocabulary(at: url)
+        case let name where name.hasSuffix(".safetensors.index.json"):
+            guard let map = weightMap(at: url) else { return false }
+            for (file, entries) in Dictionary(grouping: map, by: { $0.value }) {
+                if let names = tensorNames(at: directory.appending(path: file)),
+                   !entries.allSatisfy({ names.contains($0.key) }) {
+                    return false
+                }
+            }
+            return true
+        default:
+            switch url.pathExtension {
+            case "json": return jsonObject(at: url) != nil
+            case "safetensors": return tensorNames(at: url) != nil
+            default: return true
+            }
+        }
+    }
+
+    private static func weightMap(at url: URL) -> [String: String]? {
+        guard let object = jsonObject(at: url),
+              let map = object["weight_map"] as? [String: String], !map.isEmpty,
+              map.values.allSatisfy({ !$0.contains("/") && !$0.contains("\\") })
+        else { return nil }
+        return map
     }
 
     private static func numberedShardsAreComplete(_ weights: [URL], indexedFiles: Set<String>) -> Bool {
@@ -59,9 +93,19 @@ enum ModelFileValidator {
     }
 
     private static func hasTokenizer(at directory: URL, config: [String: Any]) -> Bool {
+        guard hasTokenizerVocabulary(at: directory.appending(path: "tokenizer.json")) else { return false }
+        let configurationURL = directory.appending(path: "tokenizer_config.json")
+        if FileManager.default.fileExists(atPath: configurationURL.path) {
+            return jsonObject(at: configurationURL) != nil
+        }
+        // These are the two local configuration fallbacks bundled by swift-transformers 1.3.5.
+        // Qwen models in the registry need their downloaded tokenizer_config.json.
+        return ["gpt2", "t5"].contains(config["model_type"] as? String ?? "")
+    }
+    private static func hasTokenizerVocabulary(at url: URL) -> Bool {
         // The pinned swift-transformers loader reads tokenizer.json, including for SentencePiece
         // models. A .model or vocab.txt file alone cannot satisfy that loader.
-        guard let tokenizer = jsonObject(at: directory.appending(path: "tokenizer.json")),
+        guard let tokenizer = jsonObject(at: url),
               let model = tokenizer["model"] as? [String: Any],
               let type = model["type"] as? String, !type.isEmpty
         else { return false }
@@ -83,13 +127,7 @@ enum ModelFileValidator {
             }
         }
 
-        let configurationURL = directory.appending(path: "tokenizer_config.json")
-        if FileManager.default.fileExists(atPath: configurationURL.path) {
-            return jsonObject(at: configurationURL) != nil
-        }
-        // These are the two local configuration fallbacks bundled by swift-transformers 1.3.5.
-        // Qwen models in the registry need their downloaded tokenizer_config.json.
-        return ["gpt2", "t5"].contains(config["model_type"] as? String ?? "")
+        return true
     }
 
     private static func jsonObject(at url: URL) -> [String: Any]? {

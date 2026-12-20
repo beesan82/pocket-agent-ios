@@ -57,7 +57,9 @@ final class IrodoriValidationAssets {
                     Task { @MainActor in self?.updateProgress(fraction, id: id) }
                 }
             } catch {
-                if !Task.isCancelled { message = "Irodori をダウンロードできませんでした。" }
+                if !Task.isCancelled {
+                    message = "Irodori をダウンロードできませんでした。再試行時に取得済みのファイルがあれば、再利用して続きから進みます。Wi-Fi の利用をおすすめします。"
+                }
             }
         }
     }

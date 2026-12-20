@@ -91,6 +91,8 @@ struct GemmaIrodoriValidationView: View {
                 .font(.footnote)
             ModelStatusView(status: status)
             switch status {
+            case .failed(let message) where message == MLXModelStore.gemmaDownloadFailedText:
+                Button("再試行") { flow.prepareDownload(gemma) }
             case .notDownloaded, .failed:
                 Button("ダウンロード") { flow.prepareDownload(gemma) }
             case .downloading:
