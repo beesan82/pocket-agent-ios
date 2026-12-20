@@ -20,6 +20,15 @@
       }
     },
     {
+      "identity" : "irodori-tts-coreml",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Corvelis/irodori-tts-coreml.git",
+      "state" : {
+        "revision" : "bedda78806597360f3cac07d5b1eb9216a5d57a8",
+        "version" : "0.3.1"
+      }
+    },
+    {
       "identity" : "mlx-swift",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ml-explore/mlx-swift.git",

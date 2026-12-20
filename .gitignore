@@ -37,3 +37,5 @@ Packages/PocketAgentRuntime/Package.resolved
 /Vendor/
 # Scratch checkout used while building the XCFramework
 /.llama-build/
+# Scratch checkout used by ci/build-dmeng-xcframework.sh (ADR-055)
+/.dmeng-build/

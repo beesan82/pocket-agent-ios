@@ -76,7 +76,7 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Text("ダウンロードモデル").font(.subheadline).foregroundStyle(.secondary)
-                ForEach(MLXModelRegistry.all) { model in
+                ForEach(MLXModelRegistry.selectable) { model in
                     DownloadModelRow(
                         model: model, flow: downloadFlow,
                         isChosen: settings.choice == .mlxLocal && mlxStore.selected == model
@@ -102,6 +102,9 @@ struct SettingsView: View {
                 }
                 NavigationLink("モデル管理（詳細）") {
                     MLXModelsView(store: mlxStore, measurementLog: measurementLog)
+                }
+                NavigationLink("Gemma + Irodori 同時実行検証") {
+                    GemmaIrodoriValidationView(store: mlxStore, runtime: mlxRuntime, log: measurementLog)
                 }
                 NavigationLink("MLX 検証（実機ゲート）") {
                     MLXValidationView(

@@ -497,5 +497,36 @@
   - 段階 0（Task 0-1、SwiftletCore 依存の撤去）が完了した。PR #23（作業枝 feat/moe-big-mode-stage0）。project.yml から Swiftlet パッケージとターゲット依存を外し、App/Package.resolved から swiftlet / swift-nio / swift-atomics / swift-system の4ピンを外した（ピン17件→13件）。swift-nio / swift-atomics / swift-system が Swiftlet 由来であることは、Swiftlet（ピン留めリビジョン 36085b44）と他の直接依存の Package.swift を実読して確認した（EventSource 1.5.1 の swift-nio 依存は trait 条件付きで、現行の解決ではピンに現れない）。CI は、初回 run 47597824215 が Runtime パッケージテスト（本変更と無関係のステップ）で失敗したが、同一内容の再実行 run 47599143489 で全ステップ成功した。
   - 段階 1 の Task 1-2（RED）と Task 1-3（GREEN）が完了した。PR #24（作業枝 feat/moe-big-mode-stage1）。Task 1-2 は `BigModelStoreTests`（20件）と `MovedStoreManifestTests`（9件）を先に push し、CI run 47602686759 でアプリ単体テストのステップだけが失敗した（RED として設計どおり）。Task 1-3 は `BigModel` / `ModelDownloadGate` / `BigModelStore` / `MovedStoreManifest` を実装し、MLX・PLaMo 両ストアへ gate を接続した。CI run 47620265071 で全ステップ成功（build-and-test、success）。
   - 段階 3a の Task 3a-1（設計書 3a 章への追記）、Task 3a-2（RED）、Task 3a-3（GREEN）が完了した。PR #25（作業枝 feat/moe-big-mode-stage3a）。Task 3a-2 は `BigModeTextClientTests`（8本）と `BigModeRuntimeTests`（7本）を先に push し、CI run 47634686718 でアプリ単体テスト「Unit tests (iOS Simulator)」だけが failure（RED として設計どおり）。Task 3a-3 は `BigModeEngine` / `BigModeTextClient` / `BigModeRuntime` の 3 ファイルを実装し、CI run 47645714287 で全ステップ成功（build-and-test、success）。
+  - 段階 2 の Task 2-1 と Task 2-2（設計書 2 章の手順 1）が完了した。PR #28（作業枝 feat/moe-big-mode-stage2）。ピンは jalenluorion/prefetchable-store の `c391baa73a53d4b26df27a213e616c9d029dcf3d`（上流にタグは無く、スパイク S3 が読んだ 2026-12-05 時点の main HEAD で、2026-12-07 時点でも HEAD）。`ci/build-dmeng-xcframework.sh`（新規）と `codemagic.yaml` の変更（キャッシュパスとビルドステップ）を push し、CI run 47833541749 で全ステップ成功した。スクリプトはまだワークフローから呼ばれておらず、実際に走るのは所有者が手順 2 で `ios-ci.yml` の差分を同じ作業枝に適用したときである。CMake の成果物の形（静的ライブラリ 4 本を `libtool` で統合、metallib なし）と `DM_ARCH` の注意点は、設計書 1 章「段階 2 で確定した値（2026-12-07）」に記録した。
+  - 段階 2 の Task 2-3〜2-5 が完了し、段階 2 全体が完了した（2026-12-20）。所有者が作業枝 feat/moe-big-mode-stage2 に `ios-ci.yml` の差分を適用し（Task 2-3）、dmeng ビルド初回 run 50584533538 が成功した（ビルド所要 91 秒、修正不要。Task 2-4）。Task 2-5 は計画からの逸脱として、RED → GREEN の 2 回 push をせず、リンク（`project.yml`・`Dmeng.swift`）と `DmengLinkTests` を同時に入れた。失敗は run 50586548498 と run 50589656795 の 2 回で、修正は embed:false 化＋libc++/Metal/Foundation の明示リンク、EXCLUDED_ARCHS への x86_64 追加である。run 50590605405 で全ステップ成功し、PR #28 を main へマージした（merge commit 0fc407ed64369fcb27a656632a5c6a5e6a06c763）。main の CI run 50592988673 も全ステップ success であった。
 - 影響要件: AGENT_REQUIREMENTS 版 1.1 第0章 0.2 / 0.3（例外の範囲を D の実装まで広げる）、0.4（実機確認は 1 回分に束ねる）、FR-02 / FR-03（モデル選択と利用可否の表示）、FR-14 / FR-15（端末内モデルのロード・解放、モデル資産管理）
 - 状態: 採用（設計中）
+
+## ADR-056 大物モードのエンジン方式は dmeng を維持する（Corvelis は不採用）
+- 背景:
+  - ADR-055 で大物モードの土台を B（dmeng / prefetchable-store 方式）と決めた。その後、2026-12-06 に @AILogDev が llama.cpp 製の Swift パッケージ Corvelis/Qwen4-iPhone を公開し、段階 2（dmeng の XCFramework 化）に入る前に、所有者の指示で両方式の比較検討を行った（`docs/moe-engine-comparison-2026-12-07.md`）。
+  - 比較の推奨は dmeng 維持であり、所有者が 2026-12-07 にその推奨を採択した。本 ADR はその採択を記録する。
+- 決定:
+  - エンジン方式は dmeng（prefetchable-store を CMake から XCFramework 化する方式）を維持し、ADR-055 の計画どおり段階 2 へ進む。
+  - Corvelis/Qwen4-iPhone は不採用とする。理由の要約:
+    1. 6GB 機（iPhone 15 系）での動作証拠がない。検証は iPhone 17 Pro（12GB）のみで、著者自身が初版に「12GB の iPhone が要る」というゲートを入れていた。
+    2. Corvelis のランタイムは GGUF アーキテクチャ `qwen4exp`（Qwen4-35B-A3B）専用で、ADR-054 / 055 の対象モデル Qwen3.6-35B-A3B が読み込み時に弾かれて動かない。切り替えはエンジン交換ではなく対象モデルの交換を伴う。
+    3. ダウンロード容量が増える（phone-small 20.35GB に対して約 29.8GB）。あわせて段階 1 で作った資産と段階 3a のトークン単位プロトコルが Corvelis のメッセージ単位 API では作り直しになり、3b の RED テスト（PR #26）も流用できない。
+  - 再検討の条件は比較文書 7 章の 3 件とする:
+    1. 段階 2 で、(a) CMake からの XCFramework 化でも、(b) ソースのベンダーでも、device スライスの Metal 構成のビルドが CI で通らなかったとき。
+    2. Corvelis のリポジトリ（または第三者）が、6GB 機での動作記録を機種と数値つきで公開したとき。
+    3. phone-store / dmeng の上流が、当方のピンを取り直せない形で消えた、またはライセンスを変えたとき。
+  - PR #26（段階 3b の RED）はそのまま残し、段階 2 の完了後に 3b として進める。
+- 検証: 本 ADR と比較文書は docs のみの変更であり、CI は走らない（AGENTS.md の CI 対象外）。段階 2 以降の実装は各段階で CI により検証する。
+- 影響要件: ADR-055 の構成（D × B）を変更しない。AGENT_REQUIREMENTS への影響なし。
+- 状態: 採用
+
+## ADR-057 Gemma 4 E2B と Irodori TTS v5 の同時実行を検証画面に追加する
+- 背景（2026-12-13）: iPhone 上で端末内の文章生成と音声合成を並行実行できるか、佐事の指示で iPhone 17e と iPhone 15 を対象に調べる。生成速度、読み上げ開始の遅延、合成速度、メモリ余裕を実測する。
+- 決定
+  - 要件第0章 0.2 / 0.3 に対する所有者指示の例外を、設定の検証画面 1 枚に限定する。本線のチャット、日誌、メモへの接続は本 ADR の対象外とする。既定モデルは Qwen2.5 1.5B を維持する。
+  - Gemma 4 E2B のテキスト専用 MLX 4bit と Corvelis IrodoriTTSV5 0.3.1 の INT8 は、画面での明示操作で取得する。両モデルは端末内で実行し、測定ログは数値と固定の項目名だけを残す（ADR-026）。
+  - 既存 MLX モデルを解放してから、Gemma が確定した文を順に Irodori へ渡す。音声の合成と再生は文ごとに直列化し、Gemma の生成と並行させる。
+- 検証: CI で依存解決、シミュレータ・実機向けビルド、文分割・整形・取得対象の単体テストを確認する。実機確認は佐事の 1 回分の作業に束ね、両端末での結果を [実機検証手順](verification/2026-12-13-gemma-irodori-voice-check.md) に記録する。
+- 影響要件: 第0章 0.1（本文を端末内に保持）、0.2 / 0.3（検証画面に限る例外）、0.4（実機確認を束ねる）、FR-14 / FR-15
+- 状態: 実装済み、CI成功（run 49103862040、PR #29）、実機未検証

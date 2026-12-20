@@ -330,3 +330,8 @@
 
 ### 実機で未検証（iPhone 15、手順: docs/verification/2026-11-03-transcription-accuracy-baseline.md の実験系列 E の手順）
 - [ ] 実験系列 E の初回測定: 検証画面で E を実行し、E1〜E5 の CER（辞書 ON/OFF）・用語エラー数・辞書発動件数をベースライン文書の実験系列 E の記録表に書く。E3 は発動 0 が合格条件
+
+## Gemma 4 E2B + Irodori TTS v5（ADR-057）
+
+### 実機で未検証（iPhone 17e / iPhone 15）
+- [ ] Gemma の生成と Irodori INT8 の合成・再生の重なり、速度、メモリ余裕、停止・解放の結果を佐事の 1 回分の確認にまとめて記録する。 [実機検証手順](verification/2026-12-13-gemma-irodori-voice-check.md)
