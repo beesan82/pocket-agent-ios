@@ -48,9 +48,34 @@ final class GemmaIrodoriValidationRun {
         var tokens: Int?
         var processPeak: UInt64?
         var mlxMax: Int64?
-        var availableMin: Int64?
-        var memoryWarnings = 0
         var receivedChunkAfterSynthesisStarted = false
+    }
+
+    enum Phase: String {
+        case preparing, preflight
+        case gemmaLoad = "gemma_load"
+        case generation
+        case gemmaRelease = "gemma_release"
+        case synthesis, playback
+        case concurrent = "generation_and_speech"
+
+        var label: String {
+            switch self {
+            case .preparing: "準備"
+            case .preflight: "開始前チェック"
+            case .gemmaLoad: "Gemma ロード"
+            case .generation: "Gemma 生成"
+            case .gemmaRelease: "Gemma 解放"
+            case .synthesis: "Irodori 合成"
+            case .playback: "音声再生"
+            case .concurrent: "Gemma 生成・Irodori 読み上げ"
+            }
+        }
+    }
+
+    struct Stop {
+        let phase: Phase
+        let reason: GemmaIrodoriStopReason
     }
 
     private(set) var active = false
@@ -60,53 +85,42 @@ final class GemmaIrodoriValidationRun {
     private(set) var sentences: [Sentence] = []
     private(set) var measurements = Measurements()
 
+    private(set) var mode: GemmaIrodoriValidationMode?
+    private(set) var preflightAvailableBytes: Int64?
+    private(set) var memory = GemmaIrodoriMemoryPolicy()
+    private(set) var stopResult: Stop?
+
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var container: ModelContainer?
     @ObservationIgnored private var synthesisEngine: IrodoriV5Engine?
-    @ObservationIgnored private var synthesisDirectory: URL?
-    @ObservationIgnored private var releasingEngine: Task<Void, Never>?
-    @ObservationIgnored private var releaseOnFinish = false
     @ObservationIgnored private var synthesisStarted = false
     @ObservationIgnored private var player: ValidationAudioPlayer?
+    @ObservationIgnored private var phase = Phase.preparing
 
-    func start(prompt: String, voice: Voice, gemma: URL, irodori: URL, runtime: MLXRuntime, log: MeasurementLog) {
+    func start(
+        prompt: String, voice: Voice, mode: GemmaIrodoriValidationMode,
+        gemma: URL, irodori: URL, runtime: MLXRuntime, log: MeasurementLog
+    ) {
         guard !active else { return }
         active = true
         stopping = false
-        releaseOnFinish = false
+        self.mode = mode
+        stopResult = nil
+        preflightAvailableBytes = nil
         output = ""
         sentences = []
         measurements = Measurements()
+        memory = GemmaIrodoriMemoryPolicy()
         synthesisStarted = false
+        phase = .preparing
         status = "準備中"
         task = Task {
-            await releasingEngine?.value
-            do {
-                try Task.checkCancellation()
-                runtime.unload()
-                await MLXLanguageModel.evictAll()
-                try Task.checkCancellation()
-                Memory.clearCache()
-                try await execute(prompt: prompt, voice: voice, gemma: gemma, irodori: irodori)
-                try Task.checkCancellation()
-                status = "完了"
-            } catch {
-                if !Task.isCancelled {
-                    status = "実行に失敗しました。モデルとオーディオの状態を確認してください。"
-                }
-            }
-            if Task.isCancelled { status = measurements.memoryWarnings > 0 ? "メモリ警告で停止" : "停止" }
-
-            player?.stop()
-            player = nil
+            await perform(prompt: prompt, voice: voice, mode: mode, gemma: gemma,
+                          irodori: irodori, runtime: runtime)
             for index in sentences.indices where sentences[index].state != .finished {
                 sentences[index].state = .interrupted
             }
             log.append(logLine())
-            if releaseOnFinish {
-                releaseModels()
-                await releasingEngine?.value
-            }
             stopping = false
             active = false
             task = nil
@@ -114,99 +128,152 @@ final class GemmaIrodoriValidationRun {
     }
 
     func stop() {
+        requestStop(.cancelled)
+    }
+
+    func leave() {
+        stop()
+    }
+
+    func memoryWarning() {
         guard active, !stopping else { return }
+        sampleMemory(warning: true)
+    }
+
+    func releaseModelsAndWait() async {
+        leave()
+        await task?.value
+    }
+
+    private func requestStop(_ reason: GemmaIrodoriStopReason) {
+        guard active, !stopping else { return }
+        stopResult = Stop(phase: phase, reason: reason)
         stopping = true
         status = "停止処理中"
         task?.cancel()
         player?.stop()
     }
 
-    func leave() {
-        if active {
-            releaseOnFinish = true
-            stop()
-        } else {
-            releaseModels()
-        }
-    }
+    private func perform(
+        prompt: String, voice: Voice, mode: GemmaIrodoriValidationMode,
+        gemma: URL, irodori: URL, runtime: MLXRuntime
+    ) async {
+        let previousCacheLimit = Memory.cacheLimit
+        Memory.cacheLimit = min(previousCacheLimit, 64 * 1_048_576)
+        defer { Memory.cacheLimit = previousCacheLimit }
 
-    func memoryWarning() {
-        guard active else {
-            releaseModels()
-            return
-        }
-        measurements.memoryWarnings += 1
-        releaseOnFinish = true
-        stop()
-    }
-
-    func releaseModelsAndWait() async {
-        leave()
-        await task?.value
-        await releasingEngine?.value
-    }
-
-    private func releaseModels() {
-        if container != nil {
-            container = nil
+        do {
+            try Task.checkCancellation()
+            await runtime.unloadAndWait()
+            await MLXLanguageModel.evictAll()
+            try Task.checkCancellation()
             Memory.clearCache()
+
+            phase = .preflight
+            let available = DeviceProbes.availableMemoryBytes()
+            preflightAvailableBytes = available
+            if case .stop(let reason) = memory.preflight(mode: mode, availableBytes: available) {
+                requestStop(reason)
+            }
+            try Task.checkCancellation()
+            try await execute(prompt: prompt, voice: voice, mode: mode, gemma: gemma, irodori: irodori)
+            try Task.checkCancellation()
+        } catch {
+            if stopResult == nil {
+                // Record the phase before cleanup, with a fixed code rather than an SDK error string.
+                stopResult = Stop(phase: phase, reason: .executionFailed)
+            }
         }
+
+        stopping = true
+        player?.stop()
+        player = nil
+        container = nil
         if let engine = synthesisEngine {
             synthesisEngine = nil
-            synthesisDirectory = nil
-            releasingEngine = Task { await engine.unload() }
+            await engine.unload()
+        }
+        Memory.clearCache()
+
+        switch stopResult?.reason {
+        case nil: status = "完了"
+        case .preflightInsufficient: status = "可用メモリが必要見積もりを下回っています"
+        case .repeatedWarning: status = "2 回目のメモリ警告で停止"
+        case .belowMemoryFloor: status = "可用メモリが実行中の下限を下回ったため停止"
+        case .cancelled: status = "停止"
+        case .executionFailed: status = "実行に失敗しました。モデルとオーディオの状態を確認してください。"
         }
     }
 
-    private func execute(prompt: String, voice: Voice, gemma: URL, irodori: URL) async throws {
-        sampleMemory()
+    private func execute(
+        prompt: String, voice: Voice, mode: GemmaIrodoriValidationMode, gemma: URL, irodori: URL
+    ) async throws {
         let sampler = Task {
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: .milliseconds(200))
+                    try Task.checkCancellation()
                     sampleMemory()
                 } catch { break }
             }
         }
-        defer {
-            sampler.cancel()
-            sampleMemory()
-        }
-
-        let model: ModelContainer
-        if let container {
-            model = container
-        } else {
-            status = "Gemma を読み込み中"
-            let start = ContinuousClock.now
-            model = try await loadModelContainer(from: gemma, using: #huggingFaceTokenizerLoader())
-            try Task.checkCancellation()
-            measurements.load = Self.seconds(since: start)
-            container = model
-            sampleMemory()
-        }
-
-        let engine: IrodoriV5Engine
-        if let synthesisEngine, synthesisDirectory == irodori {
-            engine = synthesisEngine
-        } else {
-            engine = IrodoriV5Engine(modelDirectory: irodori)
-            synthesisEngine = engine
-            synthesisDirectory = irodori
-        }
-        try Task.checkCancellation()
-        let player = ValidationAudioPlayer()
-        self.player = player
-
         let (stream, queue) = AsyncStream<Int>.makeStream()
-        let startedAt = ContinuousClock.now
-        status = "生成と読み上げ"
+        defer {
+            queue.finish()
+            sampler.cancel()
+        }
+
+        var startedAt = ContinuousClock.now
+        for step in mode.steps {
+            try Task.checkCancellation()
+            switch step {
+            case .loadGemma:
+                phase = .gemmaLoad
+                status = "Gemma を読み込み中"
+                let start = ContinuousClock.now
+                container = try await loadModelContainer(from: gemma, using: #huggingFaceTokenizerLoader())
+                measurements.load = Self.seconds(since: start)
+                startedAt = .now
+            case .generate:
+                phase = .generation
+                status = "Gemma で生成中"
+                try await generate(loadedGemma(), prompt: prompt, queue: queue, startedAt: startedAt)
+            case .releaseGemma:
+                phase = .gemmaRelease
+                status = "Gemma を解放中"
+                container = nil
+                Memory.clearCache()
+            case .speak:
+                phase = .synthesis
+                status = "読み上げ中"
+                try await speak(stream, voice: voice, directory: irodori, startedAt: startedAt)
+            case .generateAndSpeak:
+                phase = .concurrent
+                status = "生成と読み上げ"
+                try await generateAndSpeak(loadedGemma(), prompt: prompt, queue: queue, stream: stream,
+                                           voice: voice, irodori: irodori, startedAt: startedAt)
+            }
+            sampleMemory()
+        }
+    }
+
+    private struct MissingGemma: Error {}
+
+    private func loadedGemma() throws -> ModelContainer {
+        guard let container else { throw MissingGemma() }
+        return container
+    }
+
+    private func generateAndSpeak(
+        _ model: ModelContainer, prompt: String, queue: AsyncStream<Int>.Continuation,
+        stream: AsyncStream<Int>, voice: Voice, irodori: URL, startedAt: ContinuousClock.Instant
+    ) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 try await self.generate(model, prompt: prompt, queue: queue, startedAt: startedAt)
             }
             group.addTask {
-                try await self.speak(stream, voice: voice, engine: engine, player: player, startedAt: startedAt)
+                try await self.speak(stream, voice: voice, directory: irodori, startedAt: startedAt)
             }
             // Drain both children and surface the first error so the other child is cancelled.
             for try await _ in group {}
@@ -245,7 +312,6 @@ final class GemmaIrodoriValidationRun {
                 case let .info(info):
                     measurements.tokensPerSecond = Self.finite(info.tokensPerSecond)
                     measurements.tokens = info.generationTokenCount
-                    status = "生成完了・読み上げ待ち"
                     sampleMemory()
                 case .toolCall, .rejectedToolCall:
                     break
@@ -268,9 +334,14 @@ final class GemmaIrodoriValidationRun {
     }
 
     private func speak(
-        _ queue: AsyncStream<Int>, voice: Voice, engine: IrodoriV5Engine,
-        player: ValidationAudioPlayer, startedAt: ContinuousClock.Instant
+        _ queue: AsyncStream<Int>, voice: Voice, directory: URL, startedAt: ContinuousClock.Instant
     ) async throws {
+        try Task.checkCancellation()
+        let engine = IrodoriV5Engine(modelDirectory: directory)
+        synthesisEngine = engine
+        let player = ValidationAudioPlayer()
+        self.player = player
+
         for await id in queue {
             try Task.checkCancellation()
             let text = SpeechText.clean(sentences[id].text)
@@ -278,9 +349,11 @@ final class GemmaIrodoriValidationRun {
                 text: voice == .whisper ? "<whisper>\(text)</whisper>" : text,
                 style: voice == .calm ? "落ち着いた穏やかな話し方" : "",
                 seed: 42, referenceURL: nil)
+            if mode == .staged { phase = .synthesis }
             synthesisStarted = true
             sentences[id].state = .synthesizing
             sampleMemory()
+            try Task.checkCancellation()
             let result = try await engine.synthesize(request)
             try Task.checkCancellation()
 
@@ -290,6 +363,8 @@ final class GemmaIrodoriValidationRun {
                 measurements.processPeak = max(measurements.processPeak ?? peak, peak)
             }
             sampleMemory()
+            try Task.checkCancellation()
+            if mode == .staged { phase = .playback }
             try await player.play(result.samples) {
                 sentences[id].state = .playing
                 if measurements.firstPlayback == nil {
@@ -301,12 +376,16 @@ final class GemmaIrodoriValidationRun {
         }
     }
 
-    private func sampleMemory() {
+    private func sampleMemory(warning: Bool = false) {
+        guard !stopping else { return }
         if let bytes = DeviceProbes.mlxActiveMemoryBytes() {
             measurements.mlxMax = max(measurements.mlxMax ?? bytes, bytes)
         }
-        let bytes = DeviceProbes.availableMemoryBytes()
-        measurements.availableMin = min(measurements.availableMin ?? bytes, bytes)
+        switch memory.observe(availableBytes: DeviceProbes.availableMemoryBytes(), warning: warning) {
+        case .proceed: break
+        case .clearCache: Memory.clearCache()
+        case .stop(let reason): requestStop(reason)
+        }
     }
 
     private func logLine() -> String {
@@ -321,8 +400,14 @@ final class GemmaIrodoriValidationRun {
         add("generation_tokens", measurements.tokens)
         add("process_peak_bytes", measurements.processPeak)
         add("mlx_max_bytes", measurements.mlxMax)
-        add("available_min_bytes", measurements.availableMin)
-        add("memory_warnings", measurements.memoryWarnings)
+        add("mode", mode?.rawValue)
+        add("preflight_available_bytes", preflightAvailableBytes)
+        add("required_estimate_bytes", mode?.requiredBytes)
+        add("stop_phase", stopResult?.phase.rawValue)
+        add("stop_reason", stopResult?.reason.rawValue)
+        add("available_min_bytes", memory.minimumAvailableBytes)
+        add("memory_warnings", memory.warningCount)
+        add("warning_cache_clears", memory.cacheClearCount)
         if measurements.receivedChunkAfterSynthesisStarted || measurements.tokens != nil {
             add("chunk_after_synthesis", measurements.receivedChunkAfterSynthesisStarted ? 1 : 0)
         }

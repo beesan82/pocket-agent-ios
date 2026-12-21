@@ -15,6 +15,7 @@ struct GemmaIrodoriValidationView: View {
     @State private var assets = IrodoriValidationAssets.shared
     @State private var prompt = GemmaIrodoriValidationView.presets[0].prompt
     @State private var voice = GemmaIrodoriValidationRun.Voice.normal
+    @State private var mode = GemmaIrodoriValidationMode.default
     @State private var confirmIrodoriDelete = false
 
     private static let presets = [
@@ -157,6 +158,13 @@ struct GemmaIrodoriValidationView: View {
                 }
             }
             .disabled(run.active)
+            Picker("実行モード", selection: $mode) {
+                ForEach(GemmaIrodoriValidationMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .disabled(run.active)
+            LabeledContent("選択中のモードの必要メモリ（見積もり）", value: memory(mode.requiredBytes))
             Button("開始", action: start)
                 .disabled(run.active || assets.busy || assets.installedDirectory == nil ||
                           store.status(of: gemma) != .downloaded ||
@@ -173,7 +181,20 @@ struct GemmaIrodoriValidationView: View {
 
     private var measurementsSection: some View {
         let values = run.measurements
-        return Section("実測値") {
+        return Section("測定結果") {
+            LabeledContent("測定時の実行モード", value: run.mode?.label ?? "—")
+            LabeledContent("開始前の実測可用メモリ", value: memory(run.preflightAvailableBytes))
+            LabeledContent("測定時の必要メモリ（見積もり）", value: memory(run.mode?.requiredBytes))
+            if let stop = run.stopResult {
+                LabeledContent("停止フェーズ", value: stop.phase.label)
+                LabeledContent("停止理由コード", value: stop.reason.rawValue)
+                if stop.reason == .preflightInsufficient {
+                    if run.mode == .concurrent {
+                        Text("段階実行を選んで再試行してください。")
+                    }
+                    Text("他のアプリを閉じるか、端末を再起動してから再試行してください。")
+                }
+            }
             LabeledContent("Gemma ロード時間", value: number(values.load, unit: "秒"))
             LabeledContent("初回トークン出力まで", value: number(values.firstToken, unit: "秒"))
             LabeledContent("生成速度", value: number(values.tokensPerSecond, unit: "tok/s"))
@@ -181,8 +202,9 @@ struct GemmaIrodoriValidationView: View {
             LabeledContent("最初の再生開始まで", value: number(values.firstPlayback, unit: "秒"))
             LabeledContent("合成中のプロセス全体ピーク RAM", value: memory(values.processPeak))
             LabeledContent("MLX active memory 最大観測値", value: memory(values.mlxMax))
-            LabeledContent("プロセスの利用可能メモリ 最小観測値", value: memory(values.availableMin))
-            LabeledContent("メモリ警告", value: values.availableMin == nil ? "—" : "\(values.memoryWarnings) 件")
+            LabeledContent("プロセスの利用可能メモリ 最小観測値", value: memory(run.memory.minimumAvailableBytes))
+            LabeledContent("メモリ警告", value: run.mode == nil ? "—" : "\(run.memory.warningCount) 件")
+            LabeledContent("警告によるキャッシュ解放", value: run.mode == nil ? "—" : "\(run.memory.cacheClearCount) 回")
             LabeledContent("初回合成開始後に生成チャンクを受信",
                            value: values.receivedChunkAfterSynthesisStarted ? "あり" :
                                (values.tokens == nil || run.active ? "—" : "なし"))
@@ -193,7 +215,7 @@ struct GemmaIrodoriValidationView: View {
         guard store.status(of: gemma) == .downloaded,
               !assets.busy, let directory = assets.installedDirectory else { return }
         run.start(
-            prompt: prompt, voice: voice,
+            prompt: prompt, voice: voice, mode: mode,
             gemma: HubModelDownloader.directory(of: gemma, at: store.baseDirectory),
             irodori: directory, runtime: runtime, log: log)
     }
