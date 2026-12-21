@@ -12,18 +12,22 @@ final class FakeLoader: ModelLoading, @unchecked Sendable {
     private let fails: Bool
     private let gated: Bool
     private let gate = TestGate()
+    private let releaseGate: TestGate?
+    private var _releaseStarted = false
     private var _loads: [String] = []
     private var _directories: [URL] = []
     private var _releases = 0
 
     /// `gated`: each load waits for `release()` and ignores cancellation (like a long MLX load).
-    init(fails: Bool = false, gated: Bool = false) {
+    init(fails: Bool = false, gated: Bool = false, releaseGate: TestGate? = nil) {
         self.fails = fails
         self.gated = gated
+        self.releaseGate = releaseGate
     }
 
     var loads: [String] { lock.withLock { _loads } }
     var directories: [URL] { lock.withLock { _directories } }
+    var releaseStarted: Bool { lock.withLock { _releaseStarted } }
     var releases: Int { lock.withLock { _releases } }
 
     func release() { gate.open() }
@@ -41,7 +45,17 @@ final class FakeLoader: ModelLoading, @unchecked Sendable {
         if fails { throw FakeError.failed }
         return LoadedOnDeviceModel(
             textClient: FakeLLMClient([]), languageModel: nil,
-            release: { [self] in lock.withLock { _releases += 1 } })
+            release: { [self] in
+                lock.withLock { _releaseStarted = true }
+                guard let releaseGate else {
+                    lock.withLock { _releases += 1 }
+                    return nil
+                }
+                return Task { [self] in
+                    await releaseGate.wait()
+                    lock.withLock { _releases += 1 }
+                }
+            })
     }
 }
 
@@ -126,6 +140,45 @@ struct MLXRuntimeTests {
         #expect(runtime.state == .unloadedForMemory)
         #expect(runtime.client == nil)
         #expect(loader.releases == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func unloadAndWaitWaitsForCancelledLoadAndLateRelease(alreadyUnloaded: Bool) async throws {
+        let releaseGate = TestGate()
+        let loader = FakeLoader(gated: true, releaseGate: releaseGate)
+        let runtime = makeRuntime(loader)
+        let model = model
+        defer {
+            loader.release()
+            releaseGate.open()
+        }
+
+        let loading = Task { await runtime.load(model) }
+        let loadStarted = try await waitUntil { runtime.state == .loading && !loader.loads.isEmpty }
+        try #require(loadStarted)
+        if alreadyUnloaded { runtime.unload() }
+
+        var releasesAtPreflight: Int?
+        let draining = Task {
+            await runtime.unloadAndWait()
+            releasesAtPreflight = loader.releases
+        }
+        let becameIdle = try await waitUntil { runtime.state == .idle }
+        try #require(becameIdle)
+        #expect(runtime.client == nil)
+        loader.release()
+        let releaseStarted = try await waitUntil { loader.releaseStarted }
+        try #require(releaseStarted)
+        #expect(loader.releases == 0)
+        #expect(releasesAtPreflight == nil)
+
+        releaseGate.open()
+        await draining.value
+        #expect(releasesAtPreflight == 1)
+        #expect(loader.releases == 1)
+        #expect(runtime.state == .idle)
+        #expect(runtime.client == nil)
+        await loading.value
     }
 
     @Test func loadFailureShowsFixedTextAndNoClient() async {
