@@ -1,0 +1,271 @@
+name: iOS TestFlight (GitHub Actions)
+
+# Codemagic月間枠上限の間の代替経路（2026-12-22 オーナー指示）。
+# 型は gaze-robot-ios の ios-testflight.yml（実績あり）。ポケット執事固有の差分:
+#   - runs-on: xcode-27（deployment target iOS 27 / Xcode 27.0 固定。macos-15 では組めない）
+#   - llama / dmeng XCFramework のキャッシュ＋ビルド（ios-ci.yml と同じキーで共有）
+#   - Metal toolchain 導入（MLX が .metal をコンパイルする）
+#   - App/Package.resolved のピン照合（ios-ci.yml と同じ、ADR-002）
+#   - ビルド番号は TestFlight 最新+1（Codemagic 時代と同じ採番。ASC API で取得）
+# 署名は App Store Connect API キーによる自動署名（-allowProvisioningUpdates）。
+# 証明書 p12・プロファイルの登録は不要。必要な Secrets は3つだけ。
+# 注意: キーは Admin 権限で発行すること。App Manager / Developer 権限だと
+# Archive は通っても Export IPA の cloud signing で
+# "exportArchive Cloud signing permission error" /
+# "No profiles for '<bundle id>' were found" になる（gaze-robot 2026-12-19 ビルド#2で実測）。
+# Codemagic 連携「Pocket Agent ASC」のキーは App Manager 権限（codemagic.yaml 冒頭コメント）
+# のため流用不可の見込み。gaze-robot 用に発行した Admin キー（同じチーム）なら流用できる。
+#   ASC_KEY_ID     … App Store Connect API キーの Key ID
+#   ASC_ISSUER_ID  … Issuer ID
+#   ASC_KEY_P8     … .p8 ファイルの中身（PEM 全体）
+# .p8 は発行時にしかダウンロードできない。手元に無い場合は ASC で新規発行する。
+# キーの権限は後から上げられないので、間違えたら Admin で再発行して
+# ASC_KEY_ID と ASC_KEY_P8 を差し替える（Issuer ID は不変）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "Build number override (empty = latest TestFlight build + 1)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      APP_STORE_APPLE_ID: "6824194188"
+      TEAM_ID: "8RVKPLQ4D9"
+      BUNDLE_ID: "com.beesan82.pocketagent"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check secrets
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          missing=0
+          for v in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
+            if [ -z "${!v}" ]; then echo "::error::Secret $v is not set"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Select Xcode 27.x
+        run: bash ci/select-xcode.sh
+
+      # xcode-27 image lacks the Metal Toolchain (actions/runner-images#14548); MLX compiles .metal files.
+      - name: Install Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Restore llama.xcframework cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            Vendor/llama.xcframework
+            Vendor/.llama-xcframework-version
+          key: llama-xcframework-b12224-${{ hashFiles('ci/build-llama-xcframework.sh') }}
+
+      - name: Build llama.xcframework (llama.cpp b12224, ADR-051)
+        run: bash ci/build-llama-xcframework.sh
+
+      - name: Restore dmeng.xcframework cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            Vendor/dmeng.xcframework
+            Vendor/.dmeng-xcframework-version
+          key: dmeng-xcframework-v1-${{ hashFiles('ci/build-dmeng-xcframework.sh') }}
+
+      - name: Build dmeng.xcframework (prefetchable-store, ADR-055)
+        run: bash ci/build-dmeng-xcframework.sh
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen --version
+          xcodegen generate
+          # XcodeGen does not manage Package.resolved: seed the app with its committed pins
+          # (App/Package.resolved, the whole app graph) so transitive versions stay fixed.
+          mkdir -p PocketAgent.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+          cp App/Package.resolved \
+            PocketAgent.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+      - name: Resolve packages
+        run: |
+          # Trust package macros (MLXHuggingFace) non-interactively, also for the archive step.
+          # ("Validatation" is Xcode's own spelling of this key.)
+          defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
+          defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
+          xcodebuild -resolvePackageDependencies -project PocketAgent.xcodeproj -scheme PocketAgent -skipMacroValidation -skipPackagePluginValidation
+          # Fail if resolution drifted from the committed pins (ADR-002).
+          python3 - <<'EOF'
+          import json
+          def pins(path):
+              return {p["identity"]: p["state"].get("revision") for p in json.load(open(path))["pins"]}
+          committed = pins("App/Package.resolved")
+          app = pins("PocketAgent.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+          drift = {k: (committed.get(k), app.get(k)) for k in committed.keys() | app.keys() if committed.get(k) != app.get(k)}
+          if drift:
+              raise SystemExit(f"::error::Package pins drifted: {drift}")
+          print(f"pins match ({len(app)} packages)")
+          EOF
+
+      - name: Write ASC API key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8"
+          chmod 600 "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8"
+
+      - name: Set build number (latest TestFlight build + 1)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          BUILD_NUMBER_OVERRIDE: ${{ inputs.build_number }}
+        run: |
+          if [ -n "$BUILD_NUMBER_OVERRIDE" ]; then
+            BUILD_NUMBER="$BUILD_NUMBER_OVERRIDE"
+          else
+            # ASC API で最新ビルド番号を取得（JWT は ES256、openssl で署名）。
+            BUILD_NUMBER=$(python3 - <<'EOF'
+          import base64, json, os, subprocess, time, urllib.request
+
+          def b64(data):
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+          key_id = os.environ["ASC_KEY_ID"]
+          issuer = os.environ["ASC_ISSUER_ID"]
+          app_id = os.environ["APP_STORE_APPLE_ID"]
+          key_path = os.path.join(os.environ["RUNNER_TEMP"], "asc", f"AuthKey_{key_id}.p8")
+          now = int(time.time())
+          header = {"alg": "ES256", "kid": key_id, "typ": "JWT"}
+          payload = {"iss": issuer, "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"}
+          signing_input = f"{b64(json.dumps(header).encode())}.{b64(json.dumps(payload).encode())}"
+          der = subprocess.run(
+              ["openssl", "dgst", "-sha256", "-sign", key_path],
+              input=signing_input.encode(), capture_output=True, check=True,
+          ).stdout
+          # DER ECDSA signature -> JOSE raw r||s (32 bytes each for P-256)
+          assert der[0] == 0x30
+          idx = 2
+          parts = []
+          for _ in range(2):
+              assert der[idx] == 0x02
+              length = der[idx + 1]
+              value = der[idx + 2: idx + 2 + length].lstrip(b"\x00")
+              parts.append(value.rjust(32, b"\x00"))
+              idx += 2 + length
+          token = f"{signing_input}.{b64(parts[0] + parts[1])}"
+          url = (f"https://api.appstoreconnect.apple.com/v1/builds"
+                 f"?filter[app]={app_id}&sort=-uploadedDate&limit=1&fields[builds]=version")
+          req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+          with urllib.request.urlopen(req) as resp:
+              data = json.load(resp)
+          latest = int(data["data"][0]["attributes"]["version"]) if data["data"] else 0
+          print(latest + 1)
+          EOF
+          )
+          fi
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "Build number: $BUILD_NUMBER"
+          sed -i '' "s/CURRENT_PROJECT_VERSION: \"[0-9]*\"/CURRENT_PROJECT_VERSION: \"$BUILD_NUMBER\"/" project.yml
+          grep CURRENT_PROJECT_VERSION project.yml
+          xcodegen generate
+          mkdir -p PocketAgent.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+          cp App/Package.resolved \
+            PocketAgent.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+      - name: Archive (automatic signing via ASC API key)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project PocketAgent.xcodeproj \
+            -scheme PocketAgent \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/PocketAgent.xcarchive \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            -skipMacroValidation -skipPackagePluginValidation \
+            CODE_SIGN_STYLE=Automatic \
+            DEVELOPMENT_TEAM="$TEAM_ID" | tee archive.log
+
+      - name: Export IPA
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          cat > build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>uploadSymbols</key><true/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath build/PocketAgent.xcarchive \
+            -exportPath build/ipa \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          IPA=$(ls build/ipa/*.ipa | head -1)
+          echo "Uploading $IPA (build $BUILD_NUMBER)"
+          # altoolには --api-key-path オプションが無い（gaze-robot 2026-12-19 ビルド#3で
+          # 認証失敗）。altoolの探索先 ~/.appstoreconnect/private_keys/ へ置いてから実行する。
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          cp "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8" \
+             "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          chmod 600 "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          xcrun altool --upload-app \
+            --type ios \
+            --file "$IPA" \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Clean up key
+        if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          rm -rf "$RUNNER_TEMP/asc"
+          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testflight-evidence
+          path: |
+            archive.log
+            build/ipa/*.ipa
+          if-no-files-found: ignore
