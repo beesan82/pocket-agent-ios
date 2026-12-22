@@ -1,0 +1,4 @@
+module chibi {
+  header "chibi_c.h"
+  export *
+}
