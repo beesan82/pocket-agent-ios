@@ -51,31 +51,13 @@ final class GemmaIrodoriValidationRun {
         var receivedChunkAfterSynthesisStarted = false
     }
 
-    enum Phase: String {
-        case preparing, preflight
-        case gemmaLoad = "gemma_load"
-        case generation
-        case gemmaRelease = "gemma_release"
-        case synthesis, playback
-        case concurrent = "generation_and_speech"
-
-        var label: String {
-            switch self {
-            case .preparing: "準備"
-            case .preflight: "開始前チェック"
-            case .gemmaLoad: "Gemma ロード"
-            case .generation: "Gemma 生成"
-            case .gemmaRelease: "Gemma 解放"
-            case .synthesis: "Irodori 合成"
-            case .playback: "音声再生"
-            case .concurrent: "Gemma 生成・Irodori 読み上げ"
-            }
-        }
-    }
+    typealias Phase = GemmaIrodoriPhase
 
     struct Stop {
         let phase: Phase
         let reason: GemmaIrodoriStopReason
+        /// Set only for `.executionFailed`.
+        var failure: GemmaIrodoriErrorSummary?
     }
 
     private(set) var active = false
@@ -180,8 +162,9 @@ final class GemmaIrodoriValidationRun {
             try Task.checkCancellation()
         } catch {
             if stopResult == nil {
-                // Record the phase before cleanup, with a fixed code rather than an SDK error string.
-                stopResult = Stop(phase: phase, reason: .executionFailed)
+                // Record the phase before cleanup, with a sanitized summary of the error (ADR-061).
+                stopResult = Stop(phase: phase, reason: .executionFailed,
+                                  failure: GemmaIrodoriErrorSummary(error, phase: phase))
             }
         }
 
@@ -201,7 +184,12 @@ final class GemmaIrodoriValidationRun {
         case .repeatedWarning: status = "2 回目のメモリ警告で停止"
         case .belowMemoryFloor: status = "可用メモリが実行中の下限を下回ったため停止"
         case .cancelled: status = "停止"
-        case .executionFailed: status = "実行に失敗しました。モデルとオーディオの状態を確認してください。"
+        case .executionFailed:
+            if let stop = stopResult, let failure = stop.failure {
+                status = stop.phase.failureStatus(failure)
+            } else {
+                status = "実行に失敗しました"
+            }
         }
     }
 
@@ -405,6 +393,7 @@ final class GemmaIrodoriValidationRun {
         add("required_estimate_bytes", mode?.requiredBytes)
         add("stop_phase", stopResult?.phase.rawValue)
         add("stop_reason", stopResult?.reason.rawValue)
+        fields += stopResult?.failure?.logFields ?? []
         add("available_min_bytes", memory.minimumAvailableBytes)
         add("memory_warnings", memory.warningCount)
         add("warning_cache_clears", memory.cacheClearCount)

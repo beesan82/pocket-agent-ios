@@ -549,3 +549,14 @@
 - 画面とログに測定モード、停止フェーズ・理由コード、警告回数、警告によるキャッシュ解放回数、可用量の最小観測値を残す。測定ログに本文や SDK のエラー文字列は入れない（ADR-026）。
 - increased-memory entitlement の採否は所有者判断とする。代表機種でモード別に開始判定と実行中の停止・強制終了を記録し、段階実行でもメモリ制約が再現するか、同時常駐が必要かを判断材料にする（ADR-055 に上流の利用例）。
 - 影響要件は FR-14 / FR-15。CI と [実機](verification/2026-12-13-gemma-irodori-voice-check.md) は未検証。
+
+## ADR-061 検証画面の失敗時は安全化したエラー要約を画面に出し、ログにはコードだけを残す
+
+- 背景は、build 33 の段階実行が失敗したとき（2026-12-25）、画面に汎用の文しか出ず、元のエラーがどこにも残らないため原因を調べられなかったこと。
+- 失敗時の状態文には、フェーズ、エラーの型名（enum はケース名まで）、`NSError` の domain と code を出す。その下に、フェーズごとの次の一手を 1 行で示す。測定結果欄には「エラー」の行を足し、`NSUnderlyingErrorKey` があれば原因の domain と code も出す。enum の関連値は、本文やパスを含みうるため出さない。
+- `LocalizedError` の `errorDescription` は画面の測定結果欄だけに、最大 160 字で出す。パスや URL らしき部分が見つかったら、そこから末尾までを省く。「Application Support」のように空白を含むパスは、終わりを文字列から判定できないため。
+- Gemma 生成、Irodori 合成、同時実行の 3 フェーズでは `errorDescription` を出さない。SDK にプロンプトや生成文を渡すので、説明文に本文が引用されうる。SDK の全エラー文言に本文が入らないことは確認できておらず、本文かどうかを文字列から見分ける方法もないため、型名・ケース名・domain・code に留める。
+- 測定ログに足すのは `error_type`、`error_domain`、`error_code`、`error_underlying` だけとする。値は英数字と `._-`（`error_underlying` は domain と code の区切りに `/`）に制限し、`errorDescription` はどのフェーズでも入れない（ADR-026）。ADR-060 の「SDK のエラー文字列は入れない」は変わらない。
+- 対象はこの検証画面に限る。チャットのエラー表示は `LLMErrorDescriber` 経由のみとする ADR-010 のまま変えない。
+- build 33 の失敗原因は特定できていない。この変更は診断表示の改善で、失敗そのものの修正は含まない。
+- 検証は `GemmaIrodoriFailureTests`（要約の安全化、ログの項目、表示文）。影響要件は FR-14、第0章 0.1、9.1。CI と [実機](verification/2026-12-13-gemma-irodori-voice-check.md) は未検証。
