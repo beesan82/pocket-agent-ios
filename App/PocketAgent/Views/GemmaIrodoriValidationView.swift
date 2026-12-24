@@ -172,6 +172,9 @@ struct GemmaIrodoriValidationView: View {
             Button("停止", role: .destructive) { run.stop() }
                 .disabled(!run.active || run.stopping)
             Text(run.status).font(.subheadline)
+            if !run.active, let stop = run.stopResult, stop.failure != nil {
+                Text(stop.phase.nextStep).font(.footnote)
+            }
         } header: {
             Text("実行")
         } footer: {
@@ -188,6 +191,10 @@ struct GemmaIrodoriValidationView: View {
             if let stop = run.stopResult {
                 LabeledContent("停止フェーズ", value: stop.phase.label)
                 LabeledContent("停止理由コード", value: stop.reason.rawValue)
+                if let failure = stop.failure {
+                    LabeledContent("エラー", value: failure.screenText)
+                        .textSelection(.enabled)
+                }
                 if stop.reason == .preflightInsufficient {
                     if run.mode == .concurrent {
                         Text("段階実行を選んで再試行してください。")
