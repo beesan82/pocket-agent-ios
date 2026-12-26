@@ -93,8 +93,12 @@ struct HubModelDownloader: ModelDownloading {
     }
 
     static func directory(of model: MLXModelInfo, at base: URL) -> URL {
+        directory(ofRepo: model.id, at: base)
+    }
+
+    static func directory(ofRepo id: String, at base: URL) -> URL {
         base.appending(path: "models", directoryHint: .isDirectory)
-            .appending(path: model.id, directoryHint: .isDirectory)
+            .appending(path: id, directoryHint: .isDirectory)
     }
 
     /// One file of a repo listing, as needed for selection and progress weights.
@@ -236,6 +240,7 @@ struct HubModelDownloader: ModelDownloading {
 
     private static func isGemmaComplete(at directory: URL) -> Bool {
         ModelFileValidator.hasChatTemplate(at: directory.appending(path: "chat_template.jinja"))
+            && ModelFileValidator.hasLoadableGemmaKeyLayout(at: directory)
             && ModelFileValidator.isComplete(at: directory)
     }
 
@@ -331,7 +336,15 @@ final class MLXModelStore {
 
     func refresh(_ model: MLXModelInfo) {
         guard model.id != writingModelID else { return }
+        if model.id == MLXModelRegistry.gemma4E2B.id { removeSupersededGemma() }
         statuses[model.id] = downloader.isDownloaded(model, at: baseDirectory) ? .downloaded : .notDownloaded
+    }
+
+    /// Frees about 2.6 GB left by builds that used the former Gemma source (ADR-062).
+    /// Best effort: a missing directory is the normal case, and a failure is retried on the next refresh.
+    private func removeSupersededGemma() {
+        try? FileManager.default.removeItem(
+            at: HubModelDownloader.directory(ofRepo: MLXModelRegistry.supersededGemmaID, at: baseDirectory))
     }
 
     func startDownload(
