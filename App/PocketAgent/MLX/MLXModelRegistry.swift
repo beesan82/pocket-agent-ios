@@ -37,13 +37,19 @@ enum MLXModelRegistry {
         license: "Apache-2.0",
         notes: "上位候補（thinking なし）。iPhone 15 で速度・メモリ未測定（ADR-042）。")
 
+    /// Pinned to a commit, unlike the other models: this is a personal repository, so a later push
+    /// must not change the weights or the key layout that ADR-062 was checked against.
     static let gemma4E2B = MLXModelInfo(
-        id: "jorch/gemma-4-e2b-it-lm-4bit",
+        id: "jedisct1/gemma-4-E2B-it-txt-mlx-4bit",
         displayName: "Gemma 4 E2B（4bit・テキスト専用）",
-        revision: "main",
-        approxBytes: 2_647_072_660,
+        revision: "43f47c8d55a31895bbadb6fe90cd9fa2f1873e4f",
+        approxBytes: 2_636_412_921,
         license: "Apache-2.0（Gemma 4）",
-        notes: "Irodori TTS との同時実行検証用（ADR-057）。")
+        notes: "Irodori TTS との同時実行検証用（ADR-057）。取得元と revision は ADR-062。")
+
+    /// Former source of `gemma4E2B`. Its weight keys cannot be loaded by the pinned mlx-swift-lm (ADR-062);
+    /// kept only so that `MLXModelStore` can remove the files left by earlier builds.
+    static let supersededGemmaID = "jorch/gemma-4-e2b-it-lm-4bit"
 
     static let `default` = qwen25_1_5B
     static let selectable: [MLXModelInfo] = [qwen25_1_5B, qwen3_1_7B, qwen3_4B]

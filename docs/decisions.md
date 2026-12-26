@@ -560,3 +560,17 @@
 - 対象はこの検証画面に限る。チャットのエラー表示は `LLMErrorDescriber` 経由のみとする ADR-010 のまま変えない。
 - build 33 の失敗原因は特定できていない。この変更は診断表示の改善で、失敗そのものの修正は含まない。
 - 検証は `GemmaIrodoriFailureTests`（要約の安全化、ログの項目、表示文）。影響要件は FR-14、第0章 0.1、9.1。CI と [実機](verification/2026-12-13-gemma-irodori-voice-check.md) は未検証。
+
+## ADR-062 Gemma 4 E2B の取得元を、固定中の mlx-swift-lm で読める重みに替える
+
+- 背景は、build 34 の段階実行が Gemma のロードで `UpdateError.keyNotFound`（`MLXNN.UpdateError` 3）になり、止まったこと。
+- 原因は、取得元 `jorch/gemma-4-e2b-it-lm-4bit` の重みの配置が、mlx-swift-lm 3.32.3（revision 3b339ad）の Gemma4Model と合わないこと。
+  - 重みキーが `language_model.embed_tokens.weight` の形で、`model.` が付いていない。`sanitize` が `language_model.model.` へ付け替えるのは `model.` 接頭辞があったキーだけなので、モデルが要求する `language_model.model.*` が見つからない。
+  - `embed_tokens_per_layer` も層ごとに分割されていて、モデルが要求する連結済みの 1 本と合わない。このため、キーの改名だけでは直らない。
+  - 同じ取得元から再ダウンロードしても、同じファイルが入るだけで直らない。
+- 取得元を `jedisct1/gemma-4-E2B-it-txt-mlx-4bit` に替える。model_type は `gemma4`、量子化は均一 4bit（group_size 64）で、`chat_template.jinja` もある。2026-12-26 に index.json 同士を照合し、重みキー 1,096 件が公式 `mlx-community/gemma-4-e2b-it-4bit` の言語モデル部分のキー集合と完全に一致した。取得対象の合計は 2,636,412,921 バイト。
+- revision は `43f47c8d55a31895bbadb6fe90cd9fa2f1873e4f` に固定する。他のモデルは `main` のままだが、この取得元は個人のリポジトリなので、後からの更新で重みやキーの配置が変わらないようにする。
+- Gemma の完全性判定に、キーの配置の確認を足す。`model.safetensors.index.json` の `weight_map` に `language_model.model.embed_tokens.weight` があり、旧配置の `language_model.embed_tokens.weight` がないことを条件とする。満たさなければ未取得として扱い、ロードに進ませずダウンロードへ誘導する。index がない単一ファイル構成は、これまでの判定のままとする。
+- 旧取得元のディレクトリ（約 2.6 GB）は、検証画面を開いて Gemma の状態を確認するときに削除する。対象は旧 id のディレクトリ 1 つだけ。削除に失敗しても処理は続け、次の状態確認でもう一度試す。
+- 旧取得元のファイルは使えないので、この変更が入ったビルドでは Gemma の再ダウンロードが 1 回必要になる。取得先は Hugging Face のままで、端末外へ出る経路は増えない。
+- 検証は `MLXModelStoreTests`（id と revision、キーの配置の判定、旧ディレクトリの削除範囲）。影響要件は FR-14 / FR-15。CI と [実機](verification/2026-12-13-gemma-irodori-voice-check.md) は未検証。

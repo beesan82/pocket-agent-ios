@@ -38,6 +38,17 @@ enum ModelFileValidator {
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// The pinned mlx-swift-lm Gemma 4 loader needs `language_model.model.*` keys; the older
+    /// `language_model.*` layout fails in the load with `UpdateError.keyNotFound` (ADR-062).
+    /// Without an index there is nothing to check here, and `isComplete` alone decides.
+    static func hasLoadableGemmaKeyLayout(at directory: URL) -> Bool {
+        let index = directory.appending(path: "model.safetensors.index.json")
+        guard FileManager.default.fileExists(atPath: index.path) else { return true }
+        guard let map = weightMap(at: index) else { return false }
+        return map["language_model.model.embed_tokens.weight"] != nil
+            && map["language_model.embed_tokens.weight"] == nil
+    }
+
     /// Checks a reused file in isolation. An absent or damaged companion should
     /// not cause an otherwise valid file to be discarded.
     static func isStructurallyValid(at url: URL, in directory: URL) -> Bool {

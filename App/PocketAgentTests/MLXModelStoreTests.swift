@@ -154,7 +154,12 @@ struct MLXModelStoreTests {
     @Test func registryKeepsGemmaInValidationOnly() {
         let model = MLXModelRegistry.gemma4E2B
         #expect(MLXModelRegistry.model(id: model.id) == model)
-        #expect(model.approxBytes == 2_647_072_660)
+        // Pinned commit of a personal repository, and the total of the files selected from it (ADR-062).
+        #expect(model.id == "jedisct1/gemma-4-E2B-it-txt-mlx-4bit")
+        #expect(model.revision == "43f47c8d55a31895bbadb6fe90cd9fa2f1873e4f")
+        #expect(model.approxBytes == 2_636_412_921)
+        #expect(model.notes.contains("ADR-062"))
+        #expect(MLXModelRegistry.model(id: MLXModelRegistry.supersededGemmaID) == nil)
         #expect(!MLXModelRegistry.selectable.contains(model))
     }
 
@@ -632,6 +637,117 @@ struct MLXModelStoreTests {
         ]
 
         #expect(HubModelDownloader.selectFiles(entries).map(\.path) == ["subdir/config.json"])
+    }
+
+    // MARK: - Gemma weight layout and former source (ADR-062)
+
+    @Test(arguments: [
+        ["language_model.model.embed_tokens.weight"],
+        ["language_model.model.embed_tokens.weight", "language_model.model.norm.weight"],
+    ])
+    func gemmaWithLoadableKeyLayoutIsDownloaded(keys: [String]) throws {
+        try expectGemma(keys: keys, downloaded: true)
+    }
+
+    @Test(arguments: [
+        ["language_model.embed_tokens.weight"],
+        ["language_model.model.embed_tokens.weight", "language_model.embed_tokens.weight"],
+        ["language_model.model.norm.weight"],
+    ])
+    func gemmaWithOtherKeyLayoutNeedsDownload(keys: [String]) throws {
+        try expectGemma(keys: keys, downloaded: false)
+    }
+
+    @Test func gemmaWithoutIndexKeepsTheExistingCheck() throws {
+        try withGemma(keys: ["weight"]) { base, directory in
+            let gemma = MLXModelRegistry.gemma4E2B
+            #expect(!HubModelDownloader().isDownloaded(gemma, at: base))
+            try FileManager.default.removeItem(at: directory.appending(path: "model.safetensors.index.json"))
+            #expect(HubModelDownloader().isDownloaded(gemma, at: base))
+        }
+    }
+
+    @Test func keyLayoutCheckAppliesToGemmaOnly() throws {
+        try withValidModel { base, directory in
+            try Data(#"{"weight_map":{"weight":"model.safetensors"}}"#.utf8)
+                .write(to: directory.appending(path: "model.safetensors.index.json"))
+            #expect(HubModelDownloader().isDownloaded(model, at: base))
+        }
+    }
+
+    @Test func refreshingGemmaRemovesOnlyTheFormerSource() throws {
+        try withGemma(keys: ["language_model.model.embed_tokens.weight"]) { base, directory in
+            let gemma = MLXModelRegistry.gemma4E2B
+            let former = base.appending(path: "models/jorch/gemma-4-e2b-it-lm-4bit")
+            let sibling = base.appending(path: "models/jorch/other-model")
+            var kept = MLXModelRegistry.selectable.map { HubModelDownloader.directory(of: $0, at: base) }
+            kept.append(sibling)
+            for url in kept + [former] {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                try Data("x".utf8).write(to: url.appending(path: "model.safetensors"))
+            }
+            kept.append(directory)
+
+            let store = MLXModelStore(baseDirectory: base, defaults: makeDefaults())
+            // The main app's refresh does not touch the validation-only model.
+            #expect(FileManager.default.fileExists(atPath: former.path))
+
+            store.refresh(gemma)
+
+            #expect(!FileManager.default.fileExists(atPath: former.path))
+            for url in kept {
+                #expect(FileManager.default.fileExists(atPath: url.appending(path: "model.safetensors").path))
+            }
+            #expect(store.status(of: gemma) == .downloaded)
+
+            // Nothing left to remove is not an error.
+            store.refresh(gemma)
+            #expect(store.status(of: gemma) == .downloaded)
+        }
+    }
+
+    private func expectGemma(keys: [String], downloaded: Bool) throws {
+        try withGemma(keys: keys) { base, directory in
+            let gemma = MLXModelRegistry.gemma4E2B
+            // The files are complete either way: only the key layout decides.
+            #expect(ModelFileValidator.isComplete(at: directory))
+            #expect(HubModelDownloader().isDownloaded(gemma, at: base) == downloaded)
+            let validated = try HubModelDownloader.validateGemmaDownload(at: directory, reusedPaths: [])
+            #expect(validated == downloaded)
+
+            let store = MLXModelStore(baseDirectory: base, defaults: makeDefaults())
+            store.refresh(gemma)
+            let expected: MLXModelStore.Status = downloaded ? .downloaded : .notDownloaded
+            #expect(store.status(of: gemma) == expected)
+        }
+    }
+
+    /// A complete Gemma directory whose weights file and index both list `keys`.
+    private func withGemma(keys: [String], _ body: (URL, URL) throws -> Void) throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: "GemmaFiles-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let directory = HubModelDownloader.directory(of: MLXModelRegistry.gemma4E2B, at: base)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        var header: [String: Any] = [:]
+        var weightMap: [String: String] = [:]
+        for (index, key) in keys.enumerated() {
+            // tinyWeights carries four payload bytes: the last tensor takes what the others leave.
+            let end = index == keys.count - 1 ? 4 : index + 1
+            header[key] = ["dtype": "U8", "shape": [end - index], "data_offsets": [index, end]] as [String: Any]
+            weightMap[key] = "model.safetensors"
+        }
+        let headerData = try JSONSerialization.data(withJSONObject: header)
+        let indexData = try JSONSerialization.data(withJSONObject: ["weight_map": weightMap])
+
+        try Data("{}".utf8).write(to: directory.appending(path: "config.json"))
+        try Data(validTokenizer.utf8).write(to: directory.appending(path: "tokenizer.json"))
+        try Data(validTokenizerConfig.utf8).write(to: directory.appending(path: "tokenizer_config.json"))
+        try Data("{{ messages }}".utf8).write(to: directory.appending(path: "chat_template.jinja"))
+        try tinyWeights(header: String(decoding: headerData, as: UTF8.self))
+            .write(to: directory.appending(path: "model.safetensors"))
+        try indexData.write(to: directory.appending(path: "model.safetensors.index.json"))
+        try body(base, directory)
     }
 
     /// Polls on the main actor; returns false on timeout instead of hanging the suite.
