@@ -20,10 +20,16 @@ final class IrodoriValidationAssets {
     private(set) var progress: Double?
     private(set) var cancelling = false
     private(set) var message: String?
+    private var downloadInterrupted = false
+
+    var canResumeDownload: Bool {
+        partialBytes > 0 || downloadInterrupted
+    }
 
     func refresh() {
         guard !busy else { return }
         installedDirectory = store.installed(.int8)?.directory
+        if installedDirectory != nil { downloadInterrupted = false }
         partialBytes = store.partialBytes(for: .int8)
     }
 
@@ -40,9 +46,15 @@ final class IrodoriValidationAssets {
         downloadID = id
         busy = true
         progress = 0
+        downloadInterrupted = false
         message = nil
+        let keepAwake = DownloadKeepAwake.shared
+        keepAwake.acquire()
         operation = Task {
-            defer { finishOperation() }
+            defer {
+                finishOperation()
+                keepAwake.release()
+            }
             do {
                 try Task.checkCancellation()
                 var folder = directory
@@ -57,9 +69,11 @@ final class IrodoriValidationAssets {
                     Task { @MainActor in self?.updateProgress(fraction, id: id) }
                 }
             } catch {
-                if !Task.isCancelled {
-                    message = "Irodori をダウンロードできませんでした。再試行時に取得済みのファイルがあれば、再利用して続きから進みます。Wi-Fi の利用をおすすめします。"
-                }
+                guard !Task.isCancelled else { return }
+                downloadInterrupted = ModelDownloadInterruption.isResumable(error)
+                message = downloadInterrupted
+                    ? ModelDownloadInterruption.resumeWithReuseText
+                    : "Irodori をダウンロードできませんでした。再試行時に取得済みのファイルがあれば、再利用して続きから進みます。Wi-Fi の利用をおすすめします。"
             }
         }
     }

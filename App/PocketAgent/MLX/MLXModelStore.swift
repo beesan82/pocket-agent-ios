@@ -267,6 +267,7 @@ final class MLXModelStore {
         case notDownloaded
         case downloading(Double)
         case downloaded
+        case interrupted(String)
         case failed(String)
     }
 
@@ -309,17 +310,20 @@ final class MLXModelStore {
     @ObservationIgnored private var activeToken: UUID?
     /// Shared with the PLaMo and big-mode stores: one download at a time across them (ADR-055).
     @ObservationIgnored private let gate: ModelDownloadGate
+    @ObservationIgnored private let keepAwake: DownloadKeepAwake
 
     init(
         downloader: any ModelDownloading = HubModelDownloader(),
         baseDirectory: URL = MLXModelStore.baseDirectory,
         defaults: UserDefaults = .standard,
-        gate: ModelDownloadGate = .shared
+        gate: ModelDownloadGate = .shared,
+        keepAwake: DownloadKeepAwake = .shared
     ) {
         self.downloader = downloader
         self.baseDirectory = baseDirectory
         self.defaults = defaults
         self.gate = gate
+        self.keepAwake = keepAwake
         let selectedID = defaults.string(forKey: Self.selectedModelKey)
         selected = MLXModelRegistry.selectable.first { $0.id == selectedID } ?? MLXModelRegistry.default
         refresh()
@@ -337,7 +341,13 @@ final class MLXModelStore {
     func refresh(_ model: MLXModelInfo) {
         guard model.id != writingModelID else { return }
         if model.id == MLXModelRegistry.gemma4E2B.id { removeSupersededGemma() }
-        statuses[model.id] = downloader.isDownloaded(model, at: baseDirectory) ? .downloaded : .notDownloaded
+        if downloader.isDownloaded(model, at: baseDirectory) {
+            statuses[model.id] = .downloaded
+        } else if case .interrupted = status(of: model) {
+            return
+        } else {
+            statuses[model.id] = .notDownloaded
+        }
     }
 
     /// Frees about 2.6 GB left by builds that used the former Gemma source (ADR-062).
@@ -364,6 +374,7 @@ final class MLXModelStore {
         let token = UUID()
         activeToken = token
         gate.begin(.mlx)
+        keepAwake.acquire()
         activeModelID = model.id
         writingModelID = model.id
         statuses[model.id] = .downloading(0)
@@ -429,6 +440,7 @@ final class MLXModelStore {
 
     private func finishDownload(_ outcome: Result<Void, any Error>, token: UUID, model: MLXModelInfo) {
         // Runs exactly once per started task, on every path (success, failure, cancel, delete).
+        defer { keepAwake.release() }
         gate.end(.mlx)
         activeTask = nil
         writingModelID = nil
@@ -452,6 +464,10 @@ final class MLXModelStore {
         case .failure(let error as MLXDownloadInsufficientSpace):
             statuses[model.id] = .failed(
                 ModelUnavailableReason.insufficientDiskSpace(requiredBytes: error.requiredBytes).userMessage)
+        case .failure(let error) where ModelDownloadInterruption.isResumable(error):
+            let message = model.id == MLXModelRegistry.gemma4E2B.id
+                ? ModelDownloadInterruption.resumeWithReuseText : ModelDownloadInterruption.resumeText
+            statuses[model.id] = .interrupted(message)
         case .success, .failure:
             let message = model.id == MLXModelRegistry.gemma4E2B.id
                 ? Self.gemmaDownloadFailedText : Self.downloadFailedText

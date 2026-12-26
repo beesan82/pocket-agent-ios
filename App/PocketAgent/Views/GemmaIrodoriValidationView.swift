@@ -94,6 +94,8 @@ struct GemmaIrodoriValidationView: View {
             switch status {
             case .failed(let message) where message == MLXModelStore.gemmaDownloadFailedText:
                 Button("再試行") { flow.prepareDownload(gemma) }
+            case .interrupted:
+                Button("再開") { flow.prepareDownload(gemma) }
             case .notDownloaded, .failed:
                 Button("ダウンロード") { flow.prepareDownload(gemma) }
             case .downloading:
@@ -122,15 +124,18 @@ struct GemmaIrodoriValidationView: View {
             } else if assets.installedDirectory != nil {
                 Text("ダウンロード済み")
                 Button("削除", role: .destructive) { confirmIrodoriDelete = true }
-            } else if assets.partialBytes > 0 {
-                Text("ダウンロード途中（約\(memory(assets.partialBytes))）")
-                Button("再開") { assets.startDownload() }
-                Button("一時ファイルを削除", role: .destructive) {
-                    Task { await assets.discardPartial() }
-                }
             } else {
-                Text("未ダウンロード")
-                Button("ダウンロード") { assets.startDownload() }
+                if assets.partialBytes > 0 {
+                    Text("ダウンロード途中（約\(memory(assets.partialBytes))）")
+                } else {
+                    Text("未ダウンロード")
+                }
+                Button(assets.canResumeDownload ? "再開" : "ダウンロード") { assets.startDownload() }
+                if assets.partialBytes > 0 {
+                    Button("一時ファイルを削除", role: .destructive) {
+                        Task { await assets.discardPartial() }
+                    }
+                }
             }
             if let message = assets.message { Text(message).font(.footnote) }
         } header: {
