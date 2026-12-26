@@ -331,9 +331,10 @@
 ### 実機で未検証（iPhone 15、手順: docs/verification/2026-11-03-transcription-accuracy-baseline.md の実験系列 E の手順）
 - [ ] 実験系列 E の初回測定: 検証画面で E を実行し、E1〜E5 の CER（辞書 ON/OFF）・用語エラー数・辞書発動件数をベースライン文書の実験系列 E の記録表に書く。E3 は発動 0 が合格条件
 
-## Gemma 4 E2B + Irodori TTS v5（ADR-057 / ADR-060 / ADR-062）
+## Gemma 4 E2B + Irodori TTS v5（ADR-057 / ADR-060 / ADR-062 / ADR-063）
 
 ### 実機で未検証（iPhone 17e / iPhone 15）
 - [ ] 段階実行での Gemma 解放後の読み上げ、同時常駐での生成と合成・再生の重なり、本線 MLX のロード・解放完了を待つ開始判定、モード別の速度・メモリ、警告時の継続・停止記録を佐事の 1 回分の確認にまとめる。 [実機検証手順](verification/2026-12-13-gemma-irodori-voice-check.md)
 - [ ] Gemma のロード失敗の修正確認（ADR-062）。build 33 の段階実行は「実行に失敗しました」で止まり（2026-12-25）、build 34 では Gemma ロードの `UpdateError.keyNotFound` と表示された。原因は取得元の重みの配置で、build 33 も同じ原因だったかは記録がなく断定できない。取得元を替えたビルドで Gemma を 1 回ダウンロードし直し、段階実行が Gemma のロードを通過するかを同じ手順書に沿って記録する。
 - [ ] FR-15 の回線切断後の表示、再開、取得完了を同じ実機確認で記録する。 [再開の確認手順](verification/2026-12-13-gemma-irodori-voice-check.md#ダウンロードの再開fr-15)
+- [ ] Gemma と Irodori の取得中に画面を消してロックし、復帰後にエラー表示が出ず、取得が続くか「再開」で完了できることを同じ実機確認で記録する（ADR-063）。 [画面ロックの確認手順](verification/2026-12-13-gemma-irodori-voice-check.md#画面ロック後の継続と再開fr-15)

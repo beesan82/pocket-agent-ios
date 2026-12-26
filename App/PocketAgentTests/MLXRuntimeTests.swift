@@ -255,6 +255,7 @@ struct MLXRuntimeTests {
         #expect(MLXAvailability.deviceReason(state: .loading, status: .downloaded) == .modelLoading)
         #expect(MLXAvailability.deviceReason(state: .unloadedForMemory, status: .downloaded) == .unloadedForMemory)
         #expect(MLXAvailability.deviceReason(state: .idle, status: .notDownloaded) == .modelNotDownloaded)
+        #expect(MLXAvailability.deviceReason(state: .idle, status: .interrupted("x")) == .modelNotDownloaded)
         #expect(MLXAvailability.deviceReason(state: .idle, status: .downloading(0.3)) == .modelNotDownloaded)
         #expect(MLXAvailability.deviceReason(state: .failed("x"), status: .failed("y")) == .modelNotDownloaded)
         // Downloaded but not loaded: callers load() first.

@@ -854,7 +854,7 @@ struct MLXValidationView: View {
         case .notDownloaded: "未ダウンロード"
         case let .downloading(fraction): "ダウンロード中 \(Int(fraction * 100))%"
         case .downloaded: "ダウンロード済み"
-        case let .failed(text): text
+        case let .interrupted(text), let .failed(text): text
         }
     }
 

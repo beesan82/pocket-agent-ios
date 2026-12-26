@@ -86,7 +86,7 @@ final class ModelDownloadFlow {
         return lines.joined(separator: "\n")
     }
 
-    /// Statuses of every model, so `onChange` sees downloading to downloaded / failed.
+    /// Statuses of every model, so `onChange` sees download outcomes.
     var statusSnapshot: [MLXModelStore.Status] {
         MLXModelRegistry.all.map { store.status(of: $0) }
     }
@@ -99,6 +99,9 @@ final class ModelDownloadFlow {
                 measurementLog.append(
                     "モデルダウンロード完了: \(model.displayName) \(Self.megabytes(model.approxBytes))"
                         + elapsedText(model))
+                downloadStarts[model.id] = nil
+            case .interrupted:
+                measurementLog.append("モデルダウンロード中断（再開可能）: \(model.displayName)" + elapsedText(model))
                 downloadStarts[model.id] = nil
             case .failed:
                 measurementLog.append("モデルダウンロード失敗: \(model.displayName)" + elapsedText(model))
@@ -120,7 +123,7 @@ final class ModelDownloadFlow {
     }
 }
 
-/// Status line of one model (未ダウンロード / ダウンロード中 N% / ダウンロード済み / failure text).
+/// Status line of one model download.
 struct ModelStatusView: View {
     let status: MLXModelStore.Status
 
@@ -134,6 +137,8 @@ struct ModelStatusView: View {
             }
         case .downloaded:
             Text("ダウンロード済み").font(.subheadline)
+        case let .interrupted(text):
+            Text(text).font(.subheadline).foregroundStyle(.secondary)
         case let .failed(text):
             Text(text).font(.subheadline).foregroundStyle(.red)
         }
@@ -158,7 +163,7 @@ struct DownloadModelRow: View {
             Button {
                 switch status {
                 case .downloaded: onSelect()
-                case .notDownloaded, .failed: flow.prepareDownload(model)
+                case .notDownloaded, .interrupted, .failed: flow.prepareDownload(model)
                 case .downloading: break
                 }
             } label: {
@@ -169,6 +174,9 @@ struct DownloadModelRow: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if case .interrupted = status {
+                        Text("再開").foregroundStyle(.tint)
+                    }
                     if isChosen {
                         Image(systemName: "checkmark").foregroundStyle(.tint)
                             .accessibilityLabel("選択中")

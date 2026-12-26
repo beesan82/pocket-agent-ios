@@ -48,6 +48,8 @@ struct MLXModelsView: View {
     private func actions(_ model: MLXModelInfo, status: MLXModelStore.Status) -> some View {
         HStack {
             switch status {
+            case .interrupted:
+                Button("再開") { flow.prepareDownload(model) }
             case .notDownloaded, .failed:
                 Button("ダウンロード") { flow.prepareDownload(model) }
             case .downloading:

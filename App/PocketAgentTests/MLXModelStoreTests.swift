@@ -37,7 +37,8 @@ final class FakeDownloader: ModelDownloading, @unchecked Sendable {
     private let lock = NSLock()
     private var downloaded: Set<String>
     private let steps: [Double]
-    private let fails: Bool
+    private let failure: (any Error)?
+    private let firstAttemptFailure: (any Error)?
     private let ignoresCancellation: Bool
     private let hold = TestGate()
     private let gate: AsyncStream<Void>
@@ -45,11 +46,14 @@ final class FakeDownloader: ModelDownloading, @unchecked Sendable {
     private var _downloadCalls = 0
 
     init(
-        downloaded: Set<String> = [], steps: [Double] = [0.5], fails: Bool = false, ignoresCancellation: Bool = false
+        downloaded: Set<String> = [], steps: [Double] = [0.5],
+        ignoresCancellation: Bool = false, failure: (any Error)? = nil,
+        firstAttemptFailure: (any Error)? = nil
     ) {
         self.downloaded = downloaded
         self.steps = steps
-        self.fails = fails
+        self.failure = failure
+        self.firstAttemptFailure = firstAttemptFailure
         self.ignoresCancellation = ignoresCancellation
         (gate, gateContinuation) = AsyncStream<Void>.makeStream()
     }
@@ -64,7 +68,10 @@ final class FakeDownloader: ModelDownloading, @unchecked Sendable {
     func download(
         _ model: MLXModelInfo, to _: URL, freeBytes _: Int64, progress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        lock.withLock { _downloadCalls += 1 }
+        let attempt = lock.withLock {
+            _downloadCalls += 1
+            return _downloadCalls
+        }
         for step in steps { progress(step) }
         if ignoresCancellation {
             await hold.wait()
@@ -72,7 +79,8 @@ final class FakeDownloader: ModelDownloading, @unchecked Sendable {
             for await _ in gate { break }
         }
         try Task.checkCancellation()
-        if fails { throw FakeError.failed }
+        if attempt == 1, let firstAttemptFailure { throw firstAttemptFailure }
+        if let failure { throw failure }
         _ = lock.withLock { downloaded.insert(model.id) }
     }
 
@@ -125,11 +133,15 @@ struct MLXModelStoreTests {
         return defaults
     }
 
-    private func makeStore(_ downloader: FakeDownloader, defaults: UserDefaults? = nil) -> MLXModelStore {
+    private func makeStore(
+        _ downloader: FakeDownloader, defaults: UserDefaults? = nil, keepAwake: DownloadKeepAwake? = nil
+    ) -> MLXModelStore {
         MLXModelStore(
             downloader: downloader,
             baseDirectory: FileManager.default.temporaryDirectory.appending(path: "MLXModelStoreTests"),
-            defaults: defaults ?? makeDefaults())
+            defaults: defaults ?? makeDefaults(),
+            keepAwake: keepAwake ?? DownloadKeepAwake(
+                setIdleTimerDisabled: { _ in }, beginBackgroundTask: { _ in .invalid }, endBackgroundTask: { _ in }))
     }
 
     @Test func registryDefaultIsQwen25() {
@@ -190,9 +202,12 @@ struct MLXModelStoreTests {
 
     @Test func downloadProgressAndCompletion() async throws {
         let downloader = FakeDownloader()
-        let store = makeStore(downloader)
+        let probe = DownloadKeepAwakeProbe()
+        let store = makeStore(downloader, keepAwake: probe.helper)
 
         #expect(store.startDownload(model, freeBytes: plenty, isExpensiveNetwork: false) == .started)
+        #expect(probe.starts == 1)
+        #expect(probe.idleTimerChanges == [true])
         #expect(try await waitUntil { store.status(of: model) == .downloading(0.5) })
         // Only one download at a time.
         #expect(store.startDownload(MLXModelRegistry.qwen3_1_7B, freeBytes: plenty, isExpensiveNetwork: false) == .busy)
@@ -202,22 +217,50 @@ struct MLXModelStoreTests {
 
         #expect(store.status(of: model) == .downloaded)
         #expect(downloader.downloadCalls == 1)
+        #expect(probe.idleTimerChanges == [true, false])
+        #expect(probe.ended.count == 1)
     }
 
     @Test func downloadFailureShowsFixedText() async {
-        let downloader = FakeDownloader(fails: true)
-        let store = makeStore(downloader)
+        let downloader = FakeDownloader(failure: FakeDownloader.FakeError.failed)
+        let probe = DownloadKeepAwakeProbe()
+        let store = makeStore(downloader, keepAwake: probe.helper)
 
         _ = store.startDownload(model, freeBytes: plenty, isExpensiveNetwork: false)
         downloader.release()
         await store.waitForDownload()
 
         #expect(store.status(of: model) == .failed(MLXModelStore.downloadFailedText))
+        #expect(probe.starts == 1)
+        #expect(probe.idleTimerChanges == [true, false])
+        #expect(probe.ended.count == 1)
+    }
+
+    @Test func interruptedGemmaDownloadSurvivesRefreshAndCanResume() async {
+        let gemma = MLXModelRegistry.gemma4E2B
+        let downloader = FakeDownloader(firstAttemptFailure: URLError(.networkConnectionLost))
+        let store = makeStore(downloader)
+
+        #expect(store.startDownload(gemma, freeBytes: plenty, isExpensiveNetwork: false) == .started)
+        downloader.release()
+        await store.waitForDownload()
+
+        let interrupted = MLXModelStore.Status.interrupted(ModelDownloadInterruption.resumeWithReuseText)
+        #expect(store.status(of: gemma) == interrupted)
+        store.refresh(gemma)
+        #expect(store.status(of: gemma) == interrupted)
+        #expect(store.startDownload(gemma, freeBytes: plenty, isExpensiveNetwork: false) == .started)
+        #expect(store.status(of: gemma) == .downloading(0))
+        downloader.release()
+        await store.waitForDownload()
+
+        #expect(store.status(of: gemma) == .downloaded)
+        #expect(downloader.downloadCalls == 2)
     }
 
     @Test func gemmaDownloadFailureShowsResumeText() async {
         let gemma = MLXModelRegistry.gemma4E2B
-        let downloader = FakeDownloader(fails: true)
+        let downloader = FakeDownloader(failure: FakeDownloader.FakeError.failed)
         let store = makeStore(downloader)
 
         _ = store.startDownload(gemma, freeBytes: plenty, isExpensiveNetwork: false)
@@ -245,7 +288,8 @@ struct MLXModelStoreTests {
 
     @Test func cancelStaysBusyUntilTaskEnds() async throws {
         let downloader = FakeDownloader(ignoresCancellation: true)
-        let store = makeStore(downloader)
+        let probe = DownloadKeepAwakeProbe()
+        let store = makeStore(downloader, keepAwake: probe.helper)
 
         _ = store.startDownload(model, freeBytes: plenty, isExpensiveNetwork: false)
         #expect(try await waitUntil { store.status(of: model) == .downloading(0.5) })
@@ -255,8 +299,13 @@ struct MLXModelStoreTests {
         // The cancelled task may still write files: no new download until it ends.
         #expect(store.startDownload(model, freeBytes: plenty, isExpensiveNetwork: false) == .busy)
 
+        #expect(probe.starts == 1)
+        #expect(probe.idleTimerChanges == [true])
+        #expect(probe.ended.isEmpty)
         downloader.release()
         await store.waitForDownload()
+        #expect(probe.idleTimerChanges == [true, false])
+        #expect(probe.ended.count == 1)
         #expect(store.status(of: model) == .notDownloaded)
         #expect(store.startDownload(model, freeBytes: plenty, isExpensiveNetwork: false) == .started)
         store.cancelDownload()
