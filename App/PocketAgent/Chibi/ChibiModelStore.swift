@@ -75,7 +75,8 @@ struct HubChibiFetcher: ChibiFileFetching {
     }
 }
 
-/// Download / delete state of the chibi models for the validation screen (ADR-057, ADR-058).
+/// Download / delete state of the chibi models, for the validation screen (ADR-057, ADR-058) and
+/// the read-aloud of chat and journal (ADR-067).
 /// User-initiated only. A file counts only after its size and SHA-256 match the pins.
 @MainActor
 @Observable
@@ -94,6 +95,9 @@ final class ChibiModelStore {
     private(set) var installedDirectory: URL?
     private(set) var busy = false
     private(set) var message: String?
+
+    /// The model directory when it can be loaded now: complete, and not being downloaded or deleted.
+    var readyDirectory: URL? { busy ? nil : installedDirectory }
 
     @ObservationIgnored private let fetcher: any ChibiFileFetching
     @ObservationIgnored private var operation: Task<Void, Never>?

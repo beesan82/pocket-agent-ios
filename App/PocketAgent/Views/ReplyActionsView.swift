@@ -2,10 +2,11 @@ import PocketAgentCore
 import SwiftUI
 import UIKit
 
-/// Edit / copy / share-to-LINE for one assistant reply.
+/// Edit / copy / share-to-LINE / read aloud for one assistant reply.
 /// The edited text lives only in this view's state: it is not persisted and history is untouched.
 struct ReplyActionsView: View {
     let text: String
+    let onReadAloud: (String) -> Void
 
     @Environment(\.openURL) private var openURL
     @State private var edited: String?
@@ -35,6 +36,8 @@ struct ReplyActionsView: View {
                     flow.request(currentText)
                     showDialog = confirmingText != nil
                 }
+                Button("読み上げ", systemImage: "speaker.wave.2") { onReadAloud(currentText) }
+                    .labelStyle(.iconOnly)
             }
             .buttonStyle(.bordered)
             .font(.footnote)

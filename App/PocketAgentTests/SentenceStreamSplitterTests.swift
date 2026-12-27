@@ -103,6 +103,27 @@ struct SentenceStreamSplitterTests {
         #expect(fromCharacters == expected)
     }
 
+    /// ADR-067: a code block is skipped however it is chunked, and reading goes on after it.
+    @Test func skipsFencedCode() {
+        let text = "例です。\n```json\n{\"text\": \"朝の公園はとても静かで、鳥。次\"}\n```\n続きです。"
+        var whole = SpeechSegmenter()
+        var fromWhole = whole.append(text)
+        fromWhole += whole.flush()
+        #expect(fromWhole == ["例です。\n", "続きです。"])
+
+        var single = SpeechSegmenter()
+        var fromCharacters: [String] = []
+        for character in text { fromCharacters += single.append(String(character)) }
+        fromCharacters += single.flush()
+        #expect(fromCharacters == ["例です。\n", "続きです。"])
+    }
+
+    @Test func aFenceClosedOnItsOwnLineDoesNotSwallowTheRest() {
+        var segmenter = SpeechSegmenter()
+        #expect(segmenter.append("```swift build```\n続きです。") == [])
+        #expect(segmenter.flush() == ["続きです。"])
+    }
+
     @Test func stripsMarkdownWhilePreservingTagsAndDecimals() {
         #expect(SpeechText.clean("## **見出し**\n- `3.14`\n2. <whisper>静かに</whisper>") ==
                 "見出し\n3.14\n<whisper>静かに</whisper>")
