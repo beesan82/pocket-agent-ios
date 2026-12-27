@@ -339,3 +339,13 @@
 - [ ] Gemma のロード失敗の修正確認（ADR-062）。build 33 の段階実行は「実行に失敗しました」で止まり（2026-12-25）、build 34 では Gemma ロードの `UpdateError.keyNotFound` と表示された。原因は取得元の重みの配置で、build 33 も同じ原因だったかは記録がなく断定できない。取得元を替えたビルドで Gemma を 1 回ダウンロードし直し、段階実行が Gemma のロードを通過するかを同じ手順書に沿って記録する。
 - [ ] FR-15 の回線切断後の表示、再開、取得完了を同じ実機確認で記録する。 [再開の確認手順](verification/2026-12-13-gemma-irodori-voice-check.md#ダウンロードの再開fr-15)
 - [ ] Gemma と Irodori の取得中に画面を消してロックし、復帰後にエラー表示が出ず、取得が続くか「再開」で完了できることを同じ実機確認で記録する（ADR-063）。 [画面ロックの確認手順](verification/2026-12-13-gemma-irodori-voice-check.md#画面ロック後の継続と再開fr-15)
+
+## chibi-tts（ADR-058、検証画面への接続まで）
+
+### 実装済み・CI 未検証（枝 feat/chibi-tts）
+- [~] chibi.xcframework のリンク、前処理（frontend.js）の Swift 移植と上流 layer1.json での照合、C ABI ラッパ、照合つきダウンロード、検証画面での音声エンジン選択。合成そのものはモデルが要るため CI では確かめない
+
+### 実機で未検証（iPhone 17e / iPhone 15）
+- [ ] 速度: 文ごとの RTF と初回再生開始までを、同じ条件の Irodori と並べて記録する。 [実機検証手順](verification/2026-12-27-chibi-tts-check.md)
+- [ ] メモリ: chibi ロード前後の可用メモリと、合成中の可用メモリ最小観測値を記録する
+- [ ] 声: yamato と mio の聞き取りやすさ、読めずにスキップした文の件数を記録する

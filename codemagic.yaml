@@ -22,6 +22,8 @@ workflows:
         - Vendor/.llama-xcframework-version
         - Vendor/dmeng.xcframework
         - Vendor/.dmeng-xcframework-version
+        - Vendor/chibi.xcframework
+        - Vendor/.chibi-xcframework-version
     integrations:
       app_store_connect: Pocket Agent ASC
     environment:
@@ -42,6 +44,8 @@ workflows:
         script: bash ci/build-llama-xcframework.sh
       - name: Build dmeng.xcframework (prefetchable-store c391baa, ADR-055; skipped when cached)
         script: bash ci/build-dmeng-xcframework.sh
+      - name: Build chibi.xcframework (chibi-runtime, ADR-058)
+        script: bash ci/build-chibi-xcframework.sh
       - name: Generate Xcode project (XcodeGen) with pinned packages
         script: |
           brew install xcodegen

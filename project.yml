@@ -85,6 +85,9 @@ targets:
         embed: true
       - framework: Vendor/dmeng.xcframework
         embed: false
+      # Rust static library (chibi-runtime, ADR-058). Native libraries are added only when the link asks.
+      - framework: Vendor/chibi.xcframework
+        embed: false
       - sdk: libc++.tbd
       - sdk: Metal.framework
       - sdk: Foundation.framework
@@ -92,7 +95,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.beesan82.pocketagent
         GENERATE_INFOPLIST_FILE: YES
-        # dmeng simulator slice is arm64-only, ADR-055
+        # dmeng and chibi simulator slices are arm64-only, ADR-055 / ADR-058
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         INFOPLIST_KEY_CFBundleDisplayName: Pocket Agent
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -113,6 +116,8 @@ targets:
       - target: PocketAgent
       - framework: Vendor/dmeng.xcframework
         embed: false
+      - framework: Vendor/chibi.xcframework
+        embed: false
       - sdk: libc++.tbd
       - sdk: Metal.framework
       - sdk: Foundation.framework
@@ -120,7 +125,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.beesan82.pocketagent.tests
         GENERATE_INFOPLIST_FILE: YES
-        # dmeng simulator slice is arm64-only, ADR-055
+        # dmeng and chibi simulator slices are arm64-only, ADR-055 / ADR-058
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
 
 schemes:
