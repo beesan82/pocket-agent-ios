@@ -498,6 +498,7 @@
   - 段階 1 の Task 1-2（RED）と Task 1-3（GREEN）が完了した。PR #24（作業枝 feat/moe-big-mode-stage1）。Task 1-2 は `BigModelStoreTests`（20件）と `MovedStoreManifestTests`（9件）を先に push し、CI run 47602686759 でアプリ単体テストのステップだけが失敗した（RED として設計どおり）。Task 1-3 は `BigModel` / `ModelDownloadGate` / `BigModelStore` / `MovedStoreManifest` を実装し、MLX・PLaMo 両ストアへ gate を接続した。CI run 47620265071 で全ステップ成功（build-and-test、success）。
   - 段階 3a の Task 3a-1（設計書 3a 章への追記）、Task 3a-2（RED）、Task 3a-3（GREEN）が完了した。PR #25（作業枝 feat/moe-big-mode-stage3a）。Task 3a-2 は `BigModeTextClientTests`（8本）と `BigModeRuntimeTests`（7本）を先に push し、CI run 47634686718 でアプリ単体テスト「Unit tests (iOS Simulator)」だけが failure（RED として設計どおり）。Task 3a-3 は `BigModeEngine` / `BigModeTextClient` / `BigModeRuntime` の 3 ファイルを実装し、CI run 47645714287 で全ステップ成功（build-and-test、success）。
   - 段階 2 の Task 2-1 と Task 2-2（設計書 2 章の手順 1）が完了した。PR #28（作業枝 feat/moe-big-mode-stage2）。ピンは jalenluorion/prefetchable-store の `c391baa73a53d4b26df27a213e616c9d029dcf3d`（上流にタグは無く、スパイク S3 が読んだ 2026-12-05 時点の main HEAD で、2026-12-07 時点でも HEAD）。`ci/build-dmeng-xcframework.sh`（新規）と `codemagic.yaml` の変更（キャッシュパスとビルドステップ）を push し、CI run 47833541749 で全ステップ成功した。スクリプトはまだワークフローから呼ばれておらず、実際に走るのは所有者が手順 2 で `ios-ci.yml` の差分を同じ作業枝に適用したときである。CMake の成果物の形（静的ライブラリ 4 本を `libtool` で統合、metallib なし）と `DM_ARCH` の注意点は、設計書 1 章「段階 2 で確定した値（2026-12-07）」に記録した。
+  - 段階 2 の Task 2-3〜2-5 が完了し、段階 2 全体が完了した（2026-12-20）。所有者が作業枝 feat/moe-big-mode-stage2 に `ios-ci.yml` の差分を適用し（Task 2-3）、dmeng ビルド初回 run 50584533538 が成功した（ビルド所要 91 秒、修正不要。Task 2-4）。Task 2-5 は計画からの逸脱として、RED → GREEN の 2 回 push をせず、リンク（`project.yml`・`Dmeng.swift`）と `DmengLinkTests` を同時に入れた。失敗は run 50586548498 と run 50589656795 の 2 回で、修正は embed:false 化＋libc++/Metal/Foundation の明示リンク、EXCLUDED_ARCHS への x86_64 追加である。run 50590605405 で全ステップ成功し、PR #28 を main へマージした（merge commit 0fc407ed64369fcb27a656632a5c6a5e6a06c763）。main の CI run 50592988673 も全ステップ success であった。
 - 影響要件: AGENT_REQUIREMENTS 版 1.1 第0章 0.2 / 0.3（例外の範囲を D の実装まで広げる）、0.4（実機確認は 1 回分に束ねる）、FR-02 / FR-03（モデル選択と利用可否の表示）、FR-14 / FR-15（端末内モデルのロード・解放、モデル資産管理）
 - 状態: 採用（設計中）
 
@@ -530,17 +531,55 @@
 - 影響要件: 第0章 0.1（本文を端末内に保持）、0.2 / 0.3（検証画面に限る例外）、0.4（実機確認を束ねる）、FR-14 / FR-15
 - 状態: 実装済み、CI成功（run 49103862040、PR #29）、実機未検証
 
-## ADR-058 chibi-tts を音声エンジンとして採用する（条件付き、Irodori は残す）
-- 背景:
-  - ADR-057 の検証画面は Gemma 4 E2B と Irodori TTS v5 の同時実行を測るもので、Irodori 側はモデル 1.65GB・メモリ約 0.9GiB を占め、iPhone 15 ではメモリ警告が出ている。大物モード（ADR-055、35B）との同居でも音声側の占有が効いてくる。
-  - simulacra-inc の chibi-tts / chibi-yomi（Apache-2.0）は、読み決め 6.8MB＋音声合成 3.1MB の合計約 10MB、メモリ約 21MB で端末内完結の日本語音声合成ができる。所有者の指示で iOS 組み込みのスパイクを行い（`docs/chibi-tts-spike-2026-12-20.md`）、結論は「入る（条件付き）」、推奨経路は Rust 静的ライブラリ→XCFramework（dmeng / llama と同型）であった。
-  - 所有者が 2026-12-20 に「よくなるならいれよう」と承認した。本 ADR はその承認と条件を記録する。
-- 決定:
-  - chibi-tts / chibi-yomi を音声エンジンとして採用し、スパイク文書の推奨経路 (a)（`ci/build-chibi-xcframework.sh` で上流をピン留めし、FFI シム＋Swift ラッパ＋前処理移植）で組み込む。`ios-ci.yml` へのキャッシュ復元＋ビルド 2 ステップ追加は所有者が Web UI で適用する（ADR-051 / ADR-055 と同じ制約）。
-  - 条件: 実機で速度・メモリ・声の質を確認し、Irodori 比で良くなることが測れるまでは既定の声にしない。まず ADR-057 の検証画面で選べる形に接続し、メモリと RTF を測れるようにする。Irodori は残し、置き換えの確定は実機判定の後に別途決める。
-  - モデル約 10MB は、既存の照合つきダウンロード（マニフェスト照合、revision と SHA-256 は上流 catalog のピンを使う）に乗せる。アプリ同梱はしない（声の差し替えと更新をダウンロード側で扱うため）。
-  - 要件第0章 0.2 / 0.3 に対する例外の範囲は、ADR-057 の検証画面への接続までとする。本線のチャット・日誌・メモへの接続は実機判定後の別判断とする。
-  - M5（販売前権利確認）への追加項目: chibi 一式の帰属表示（NOTICE）と、教師モデル Irodori-TTS の蒸留物への追加条件の有無の確認。
-- 検証: 各段階を CI で検証する（iOS ターゲットビルドの実証、リンク確認テスト、前処理移植の照合テスト、合成の単体テスト）。実機確認（速度・メモリ・声の質）は所有者の 1 回分の作業に束ねる（要件 0.4）。
-- 影響要件: 第0章 0.1（端末内完結を維持）、0.2 / 0.3（検証画面に限る例外）、0.4、FR-14 / FR-15
-- 状態: 採用（実装中。既定化は実機判定待ち）
+## ADR-059 検証画面のモデルダウンロードをファイル単位で再開する
+
+- 背景は、回線切断のたびに Gemma の取得済みファイルまで再取得していたことと、Irodori の失敗表示から再開できることが分からなかったこと。
+- Gemma は Hub の一覧にあるサイズとダイジェストの両方が一致する通常ファイルを再利用する。ダイジェストは LFS の SHA-256 または Git blob の OID を使う。照合できないファイルは ADR-052 の個別取得で取り直す。再利用分は進捗に加え、空き容量の判定は残りの取得量に対して行う。取得後の完全性検証に失敗した場合は、再利用したファイルのうち構造検証に失敗したものを削除し、次回の再試行で取り直せるようにする。
+- Gemma が使う MLX の Hub ダウンロードでは、低速なモバイル回線で数 GB のファイルを取得できるよう、リクエストの無通信待ちを 3,600 秒、リソース取得全体を 86,400 秒に設定する。
+- Irodori は SDK の既存の再開処理を使い、失敗時は取得済みファイルがある場合に再利用できることと Wi-Fi の利用を案内する。
+- 検証はアプリ単体テストと [既存の実機確認](verification/2026-12-13-gemma-irodori-voice-check.md) に含める。
+- 影響要件は FR-15。CI と実機は未検証。
+
+## ADR-060 Gemma と Irodori の検証は段階実行を既定とする
+
+- 背景は、ADR-057 の検証で Gemma と Irodori が同時常駐し、最初のメモリ警告で即停止していたこと。開始前の可用量判定がなく、停止したフェーズと原因も記録されていなかった。
+- 段階実行では生成タスクの終了を待ち、Gemma のコンテナを解放して MLX キャッシュを空にしてから Irodori の合成・再生を開始する。同時常駐を明示選択すると、確定文の合成・再生を生成中に開始できる。終了時はどちらのモードでもモデルを解放する。
+- 本線 MLX の進行中のロードをキャンセルし、キャンセル後に成功したロードも含めモデルの解放完了を待ってから、`os_proc_available_memory` の実測値と必要メモリの見積もりを比較する。Gemma のレジストリ容量と Irodori INT8 の表示容量（約 1.46 GiB）をもとに、段階実行は大きい方、同時常駐は合計に 512 MiB の余裕を加える。見積もりを下回ったらロードを開始せず、実測値と見積もりを表示する。
+- 検証中は MLX キャッシュ上限を最大 64 MiB に制限し、終了時に元の値に戻す。最初の警告は、実行中の可用量が下限以上であればキャッシュ解放で継続する。2 回目の警告か、開始前チェック通過後に実測値が 128 MiB 未満になった時点で停止する。両条件を同時に満たす場合は可用量の下限割れを記録する。512 MiB と 128 MiB は実機評価に向けた初期値とする。
+- 画面とログに測定モード、停止フェーズ・理由コード、警告回数、警告によるキャッシュ解放回数、可用量の最小観測値を残す。測定ログに本文や SDK のエラー文字列は入れない（ADR-026）。
+- increased-memory entitlement の採否は所有者判断とする。代表機種でモード別に開始判定と実行中の停止・強制終了を記録し、段階実行でもメモリ制約が再現するか、同時常駐が必要かを判断材料にする（ADR-055 に上流の利用例）。
+- 影響要件は FR-14 / FR-15。CI と [実機](verification/2026-12-13-gemma-irodori-voice-check.md) は未検証。
+
+## ADR-061 検証画面の失敗時は安全化したエラー要約を画面に出し、ログにはコードだけを残す
+
+- 背景は、build 33 の段階実行が失敗したとき（2026-12-25）、画面に汎用の文しか出ず、元のエラーがどこにも残らないため原因を調べられなかったこと。
+- 失敗時の状態文には、フェーズ、エラーの型名（enum はケース名まで）、`NSError` の domain と code を出す。その下に、フェーズごとの次の一手を 1 行で示す。測定結果欄には「エラー」の行を足し、`NSUnderlyingErrorKey` があれば原因の domain と code も出す。enum の関連値は、本文やパスを含みうるため出さない。
+- `LocalizedError` の `errorDescription` は画面の測定結果欄だけに、最大 160 字で出す。パスや URL らしき部分が見つかったら、そこから末尾までを省く。「Application Support」のように空白を含むパスは、終わりを文字列から判定できないため。
+- Gemma 生成、Irodori 合成、同時実行の 3 フェーズでは `errorDescription` を出さない。SDK にプロンプトや生成文を渡すので、説明文に本文が引用されうる。SDK の全エラー文言に本文が入らないことは確認できておらず、本文かどうかを文字列から見分ける方法もないため、型名・ケース名・domain・code に留める。
+- 測定ログに足すのは `error_type`、`error_domain`、`error_code`、`error_underlying` だけとする。値は英数字と `._-`（`error_underlying` は domain と code の区切りに `/`）に制限し、`errorDescription` はどのフェーズでも入れない（ADR-026）。ADR-060 の「SDK のエラー文字列は入れない」は変わらない。
+- 対象はこの検証画面に限る。チャットのエラー表示は `LLMErrorDescriber` 経由のみとする ADR-010 のまま変えない。
+- build 33 の失敗原因は特定できていない。この変更は診断表示の改善で、失敗そのものの修正は含まない。
+- 検証は `GemmaIrodoriFailureTests`（要約の安全化、ログの項目、表示文）。影響要件は FR-14、第0章 0.1、9.1。CI と [実機](verification/2026-12-13-gemma-irodori-voice-check.md) は未検証。
+
+## ADR-062 Gemma 4 E2B の取得元を、固定中の mlx-swift-lm で読める重みに替える
+
+- 背景は、build 34 の段階実行が Gemma のロードで `UpdateError.keyNotFound`（`MLXNN.UpdateError` 3）になり、止まったこと。
+- 原因は、取得元 `jorch/gemma-4-e2b-it-lm-4bit` の重みの配置が、mlx-swift-lm 3.32.3（revision 3b339ad）の Gemma4Model と合わないこと。
+  - 重みキーが `language_model.embed_tokens.weight` の形で、`model.` が付いていない。`sanitize` が `language_model.model.` へ付け替えるのは `model.` 接頭辞があったキーだけなので、モデルが要求する `language_model.model.*` が見つからない。
+  - `embed_tokens_per_layer` も層ごとに分割されていて、モデルが要求する連結済みの 1 本と合わない。このため、キーの改名だけでは直らない。
+  - 同じ取得元から再ダウンロードしても、同じファイルが入るだけで直らない。
+- 取得元を `jedisct1/gemma-4-E2B-it-txt-mlx-4bit` に替える。model_type は `gemma4`、量子化は均一 4bit（group_size 64）で、`chat_template.jinja` もある。2026-12-26 に index.json 同士を照合し、重みキー 1,096 件が公式 `mlx-community/gemma-4-e2b-it-4bit` の言語モデル部分のキー集合と完全に一致した。取得対象の合計は 2,636,412,921 バイト。
+- revision は `43f47c8d55a31895bbadb6fe90cd9fa2f1873e4f` に固定する。他のモデルは `main` のままだが、この取得元は個人のリポジトリなので、後からの更新で重みやキーの配置が変わらないようにする。
+- Gemma の完全性判定に、キーの配置の確認を足す。`model.safetensors.index.json` の `weight_map` に `language_model.model.embed_tokens.weight` があり、旧配置の `language_model.embed_tokens.weight` がないことを条件とする。満たさなければ未取得として扱い、ロードに進ませずダウンロードへ誘導する。index がない単一ファイル構成は、これまでの判定のままとする。
+- 旧取得元のディレクトリ（約 2.6 GB）は、検証画面を開いて Gemma の状態を確認するときに削除する。対象は旧 id のディレクトリ 1 つだけ。削除に失敗しても処理は続け、次の状態確認でもう一度試す。
+- 旧取得元のファイルは使えないので、この変更が入ったビルドでは Gemma の再ダウンロードが 1 回必要になる。取得先は Hugging Face のままで、端末外へ出る経路は増えない。
+- 検証は `MLXModelStoreTests`（id と revision、キーの配置の判定、旧ディレクトリの削除範囲）。影響要件は FR-14 / FR-15。CI と [実機](verification/2026-12-13-gemma-irodori-voice-check.md) は未検証。
+
+## ADR-063 モデルの取得中は自動ロックを抑止し、中断後は再開を案内する
+
+- 背景は、Gemma や Irodori の取得中に画面が消えると、アプリに戻ったときに失敗と表示されていたこと。
+- MLX と Irodori の取得処理で共通の保持数を管理する。最初の取得で画面の自動ロックを抑止し、iOS のバックグラウンド実行猶予を要求する。猶予の期限切れではバックグラウンドタスクを終了し、最後の取得処理の終了時に自動ロックを戻す。
+- バックグラウンド用の URLSession は採用しない。HubClient に注入したセッションでバックグラウンド構成が動くか未検証で、取得結果を受け取るにはデリゲートによる完了処理が必要になる。Irodori は SDK の取得処理を使っており、内部のセッションや完了処理はアプリから制御できない。
+- 一時的な通信切断やシステムによるキャンセルは、再開可能な中断として表示する。「再開」は既存の取得処理を呼び出し、Gemma と Irodori は取得済みファイルを再利用する。
+- 検証は中断の判定と保持数をアプリ単体テストで確認し、ロック後の継続・再開は Gemma と Irodori をまとめて [既存の実機確認](verification/2026-12-13-gemma-irodori-voice-check.md#画面ロック後の継続と再開fr-15) の 1 項目に含める。
+- 影響要件は FR-15。CI と実機は未検証。
