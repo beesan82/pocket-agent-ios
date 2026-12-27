@@ -10,11 +10,12 @@ import Tokenizers
 import UIKit
 
 /// A loaded on-device model: text generation for the journal, and the Foundation Models model
-/// for chat (nil in test doubles). `release` frees it; it is called once, when the model is dropped.
+/// for chat (nil in test doubles). `release` runs once when dropped and returns a task
+/// if eviction completes asynchronously.
 struct LoadedOnDeviceModel: Sendable {
     let textClient: any LLMClient
     let languageModel: (any OnDeviceLanguageModel)?
-    let release: @Sendable () -> Void
+    let release: @Sendable () -> Task<Void, Never>?
 }
 
 protocol ModelLoading: Sendable {
@@ -75,9 +76,9 @@ final class MLXRuntime {
 
     @ObservationIgnored private let store: MLXModelStore
     @ObservationIgnored private let loader: any ModelLoading
-    @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var loadTask: Task<Result<LoadedOnDeviceModel, any Error>, Never>?
-    @ObservationIgnored private var releaseLoaded: (@Sendable () -> Void)?
+    @ObservationIgnored private var activeLoadID: UUID?
+    @ObservationIgnored private var pendingWork: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var releaseLoaded: (@Sendable () -> Task<Void, Never>?)?
     @ObservationIgnored private var loadingModelID: String?
     @ObservationIgnored private var memoryObserver: ObserverToken?
 
@@ -101,51 +102,44 @@ final class MLXRuntime {
         memoryObserver = ObserverToken(center: notificationCenter, token: token)
     }
 
-    /// Loads `model` from its local directory. At most one load runs at a time:
-    /// a second call for the same model waits for the running one; another model cancels it.
+    /// Loads locally. Calls for the same model share a load; a different model supersedes it.
     func load(_ model: MLXModelInfo) async {
         if state == .loaded, loadedModelID == model.id { return }
-        if let running = loadTask, loadingModelID == model.id {
-            _ = await running.value
+        if loadingModelID == model.id, let id = activeLoadID, let running = pendingWork[id] {
+            await running.value
             return
         }
         cancelLoad()
         dropClient()
-        generation += 1
-        let current = generation
+        let id = UUID()
+        activeLoadID = id
         state = .loading
         loadingModelID = model.id
-        let loader = loader
         let directory = HubModelDownloader.directory(of: model, at: store.baseDirectory)
         let start = ContinuousClock.now
-        let task = Task<Result<LoadedOnDeviceModel, any Error>, Never> {
+        let task = Task {
+            defer { pendingWork[id] = nil }
             do {
-                return .success(try await loader.load(model, directory: directory))
+                let loaded = try await loader.load(model, directory: directory)
+                guard activeLoadID == id else {
+                    await loaded.release()?.value
+                    return
+                }
+                client = loaded.textClient
+                languageModel = loaded.languageModel
+                releaseLoaded = loaded.release
+                loadedModelID = model.id
+                lastLoadSeconds = Self.seconds(ContinuousClock.now - start)
+                state = .loaded
             } catch {
-                return .failure(error)
+                guard activeLoadID == id else { return }
+                state = .failed(Self.loadFailedText)
             }
+            activeLoadID = nil
+            loadingModelID = nil
         }
-        loadTask = task
-        let result = await task.value
-
-        guard current == generation else {
-            // Cancelled or superseded: a container that loaded anyway is dropped here.
-            if case let .success(late) = result { late.release() }
-            return
-        }
-        loadTask = nil
-        loadingModelID = nil
-        switch result {
-        case let .success(loaded):
-            client = loaded.textClient
-            languageModel = loaded.languageModel
-            releaseLoaded = loaded.release
-            loadedModelID = model.id
-            lastLoadSeconds = Self.seconds(ContinuousClock.now - start)
-            state = .loaded
-        case .failure:
-            state = .failed(Self.loadFailedText)
-        }
+        pendingWork[id] = task
+        await task.value
     }
 
     /// A deleted model must stop being used: drops it when it is loaded or still loading.
@@ -159,6 +153,15 @@ final class MLXRuntime {
         state = .idle
     }
 
+    /// Drains loads and evictions, including work cancelled by an earlier unload.
+    func unloadAndWait() async {
+        while true {
+            unload()
+            guard let work = pendingWork.values.first else { return }
+            await work.value
+        }
+    }
+
     func handleMemoryWarning() {
         guard state == .loaded || state == .loading else { return }
         unload()
@@ -167,9 +170,8 @@ final class MLXRuntime {
 
     /// Invalidates the running load; its result is discarded when it ends.
     private func cancelLoad() {
-        generation += 1
-        loadTask?.cancel()
-        loadTask = nil
+        if let id = activeLoadID { pendingWork[id]?.cancel() }
+        activeLoadID = nil
         loadingModelID = nil
     }
 
@@ -179,7 +181,13 @@ final class MLXRuntime {
         languageModel = nil
         releaseLoaded = nil
         loadedModelID = nil
-        release?()
+        if let eviction = release?() {
+            let id = UUID()
+            pendingWork[id] = Task {
+                await eviction.value
+                pendingWork[id] = nil
+            }
+        }
     }
 
     private static func seconds(_ duration: Duration) -> Double {
