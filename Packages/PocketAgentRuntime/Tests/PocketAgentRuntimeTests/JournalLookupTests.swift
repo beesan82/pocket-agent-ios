@@ -92,6 +92,19 @@ struct JournalLookupTests {
         #expect(try await find("ポチの散歩はいつ？", store).isEmpty)
     }
 
+    // ADR-069: a running meeting is not found by its words or by its date; a completed one is.
+    @Test func unfinishedMeetingsAreExcluded() async throws {
+        func meeting(_ body: String, _ title: String) -> NewJournalEntry {
+            NewJournalEntry(source: .voice, origin: .journal, body: body, title: title)
+        }
+        let store = try await store([
+            (date(2026, 10, 13, 10), meeting("予算の結論", "会議 10/13 10:00")),
+            (date(2026, 10, 14, 10), meeting("予算の途中経過", "会議 10/14 10:00（途中まで）"))
+        ])
+        #expect(try await find("予算の件は？", store).map(\.entry.body) == ["予算の結論"])
+        #expect(try await find("先週は何をした？", store).map(\.entry.body) == ["予算の結論"])
+    }
+
     // A meeting found only through its transcript carries an excerpt around the hit.
     @Test func transcriptOnlyMatchAddsExcerpt() async throws {
         let transcript = String(repeating: "あ", count: 400) + "ポチの散歩は夕方に変更" + String(repeating: "い", count: 400)
@@ -234,6 +247,8 @@ private actor CountingJournalStore: JournalStore {
     init(inner: InMemoryJournalStore) { self.inner = inner }
 
     func add(_ entry: NewJournalEntry) async throws -> JournalEntry { try await inner.add(entry) }
+    func upsert(_ entry: NewJournalEntry) async throws -> JournalEntry { try await inner.upsert(entry) }
+    func edit(id: UUID, _ edit: JournalEdit) async throws -> JournalEntry? { try await inner.edit(id: id, edit) }
     func all() async throws -> [JournalEntry] {
         reads += 1
         return try await inner.all()

@@ -18,6 +18,22 @@ public enum ModelChoice: String, Sendable, CaseIterable, Codable {
     }
 }
 
+/// Asking before the chat starts to leave the device (ADR-069).
+public enum ModelSwitchRule {
+    /// Every switch from an on-device model to the cloud. Going back, or tapping the current choice, never asks.
+    public static func needsConfirmation(from current: ModelChoice, to next: ModelChoice) -> Bool {
+        current.isLocal && !next.isLocal
+    }
+
+    public static let confirmationTitle = "Claudeに切り替えますか？"
+    public static let confirmationMessage = """
+        切り替えた後にチャットで送信すると、次の内容がAnthropicへ送られます。
+        ・これから入力する文章
+        ・その会話の直近のやりとり（端末内モデルと話した分を含む）
+        ・保存済みのメモと、日誌・会議の内容の一部
+        """
+}
+
 /// Why a model cannot be used right now (FR-03). Shown to the user as is.
 public enum ModelUnavailableReason: Sendable, Equatable {
     case missingAPIKey

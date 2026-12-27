@@ -75,11 +75,14 @@ enum TranscriptionExperiment {
     ) -> TranscriptionDictionaryOutcome? {
         let offTranscript = segments.map(\.text).joined()
         var correctionCount = 0
-        let onTranscript = segments.map { segment in
-            let outcome = TermCorrector.correct(segment.text)
+        var onTranscript = ""
+        // As in the live path, each segment sees the text before it. The user's own words are
+        // left out, so the series stay comparable (ADR-068).
+        for segment in segments {
+            let outcome = TermCorrector.correct(segment.text, precedingText: onTranscript)
             correctionCount += outcome.totalCount
-            return outcome.text
-        }.joined()
+            onTranscript += outcome.text
+        }
         guard let offResult = TranscriptionCheck.evaluate(
                 passage: passage, transcript: offTranscript, source: .synth),
               let onResult = TranscriptionCheck.evaluate(

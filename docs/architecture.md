@@ -91,6 +91,7 @@ AgentApp/
 │  │  ├─ Speech/                SpeechCapture（SpeechAnalyzer）、TranscriptSource、翻訳
 │  │  ├─ Persistence/           SwiftData のスキーマ・移行、会話・メモ・日誌のストア
 │  │  ├─ Settings/              モデルの選択
+│  │  ├─ Security/              アプリのロック（認証、状態、画面の覆い。ADR-069）
 │  │  ├─ DevTools/              開発者モード、測定ログの送信
 │  │  └─ Adapters/              AgentRunKit 依存コード（Claude クライアント、Keychain、可用性）
 │  └─ PocketAgentTests/         アプリ側ユニットテスト（XCTest/Swift Testing）

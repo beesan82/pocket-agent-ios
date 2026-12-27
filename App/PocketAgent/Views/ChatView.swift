@@ -48,6 +48,8 @@ struct ChatView: View {
             // Only the downloaded model is affected by an MLX unload or backgrounding.
             if settings.choice == .mlxLocal { session?.stop() }
         })
+        // Whichever model answers: nothing of the chat runs behind the lock (ADR-069).
+        .onAppLock { session?.stop() }
         .onDisappear { session?.stop() }
     }
 }
@@ -140,6 +142,7 @@ private struct ChatContent: View {
             Button("キャンセル", role: .cancel) {}
         }
         .onDisappear { stopRecording() }
+        .onAppLock { stopRecording() }
         // A recording that fails on its own (e.g. an interruption) keeps what was recognized so far.
         .onChange(of: speech.state) { old, new in
             if case .failed = new, old == .recording { applyRecognized() }

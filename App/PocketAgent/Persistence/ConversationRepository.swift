@@ -78,17 +78,18 @@ final class ConversationRepository {
 }
 
 enum DataReset {
-    /// Erases conversations, the journal (notes included), notes left over from before the journal, the API key
-    /// and the GitHub token. Every step is attempted; the first error is thrown afterwards.
+    /// Erases conversations, the journal (notes included), notes left over from before the journal, the words
+    /// the user taught, the API key and the GitHub token. Every step is attempted; the first error is thrown afterwards.
     @MainActor
     static func eraseAll(
         context: ModelContext, journal: any JournalStore, credentials: any CredentialStore,
         githubToken: any CredentialStore,
-        measurementLog: MeasurementLog, drafts: JournalDraftStore
+        measurementLog: MeasurementLog, drafts: JournalDraftStore, userTerms: UserTermStore = .shared
     ) async throws {
         var firstError: Error?
         do { try measurementLog.clear() } catch { firstError = firstError ?? error }
         do { try drafts.clear() } catch { firstError = firstError ?? error }
+        do { try userTerms.clear() } catch { firstError = firstError ?? error }
         do { try ConversationRepository(context: context).deleteAll() } catch { firstError = firstError ?? error }
         do { try await journal.deleteAll() } catch { firstError = firstError ?? error }
         do {

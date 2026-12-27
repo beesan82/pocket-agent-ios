@@ -51,6 +51,8 @@ final class SpeechCapture: TranscriptSource {
     /// The requested locales: Japanese first, then (bilingual) English.
     @ObservationIgnored let locales: [Locale]
     var isBilingual: Bool { locales.count > 1 }
+    /// The user's own words, read for every final result (a word taught meanwhile applies at once).
+    @ObservationIgnored private let userTerms: @MainActor () -> [UserTerm]
     @ObservationIgnored private var transcriberLocales: [Locale] = []
     @ObservationIgnored private var pipeline: AudioPipeline?
     @ObservationIgnored private var resultsTask: Task<Void, Never>?
@@ -67,7 +69,11 @@ final class SpeechCapture: TranscriptSource {
     /// Captures holding the shared `AVAudioSession`; it is deactivated when the last one lets go.
     private static var sessionHolders = 0
 
-    init(locales: [Locale] = [Locale(identifier: "ja_JP")]) {
+    init(
+        locales: [Locale] = [Locale(identifier: "ja_JP")],
+        userTerms: @escaping @MainActor () -> [UserTerm] = { UserTermStore.shared.currentTerms() }
+    ) {
+        self.userTerms = userTerms
         self.locales = locales.isEmpty ? [Self.japanese] : locales
     }
 
@@ -252,13 +258,16 @@ final class SpeechCapture: TranscriptSource {
         startedAt.map { Date().timeIntervalSince($0) } ?? 0
     }
 
-    /// Applies the adopted term dictionary (ADR-047, Experiment 2 adopted in Task 7) to one
-    /// final result of the single-language path. The bilingual path finalizes its text in
+    /// Applies the adopted term dictionary (ADR-047, Experiment 2 adopted in Task 7) and the words
+    /// the user taught (ADR-068) to one final result of the single-language path. `precedingText`
+    /// is what was recognized just before it (read for context only). The bilingual path finalizes its text in
     /// `MeetingSession` through `LanguageArbiter` and shares no finalization point with this
     /// path; bilingual finals are corrected there instead — after the language decision, on
     /// accepted Japanese candidates only (ADR-048) — through this same entry point.
-    nonisolated static func correctFinalText(_ text: String) -> TermCorrector.Outcome {
-        TermCorrector.correct(text)
+    nonisolated static func correctFinalText(
+        _ text: String, precedingText: String = "", userTerms: [UserTerm] = []
+    ) -> TermCorrector.Outcome {
+        TermCorrector.correct(text, precedingText: precedingText, userTerms: userTerms)
     }
 
     /// `language` is nil for a single-language capture (`.final` / `.volatile` events as before).
@@ -272,9 +281,9 @@ final class SpeechCapture: TranscriptSource {
                     continue
                 }
                 if result.isFinal {
-                    // The adopted term dictionary (ADR-047) rewrites known misrecognitions in
-                    // final text; volatile results pass through uncorrected.
-                    let outcome = Self.correctFinalText(text)
+                    // The adopted term dictionary (ADR-047) and the user's own words rewrite known
+                    // misrecognitions in final text; volatile results pass through uncorrected.
+                    let outcome = Self.correctFinalText(text, precedingText: finalText, userTerms: userTerms())
                     termCorrectionCount += outcome.totalCount
                     let corrected = outcome.text
                     finalText += corrected

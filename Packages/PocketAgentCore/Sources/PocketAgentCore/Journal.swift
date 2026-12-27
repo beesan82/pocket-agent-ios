@@ -18,10 +18,12 @@ public struct JournalEntry: Sendable, Equatable, Identifiable {
     public let body: String
     public let transcript: String?
     public let title: String?
+    /// When a person last corrected the saved entry; nil when nobody has.
+    public let editedAt: Date?
 
     public init(
         id: UUID = UUID(), createdAt: Date, source: Source, origin: Origin,
-        body: String, transcript: String? = nil, title: String? = nil
+        body: String, transcript: String? = nil, title: String? = nil, editedAt: Date? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -30,6 +32,42 @@ public struct JournalEntry: Sendable, Equatable, Identifiable {
         self.body = body
         self.transcript = transcript
         self.title = title
+        self.editedAt = editedAt
+    }
+}
+
+extension JournalEntry {
+    /// Ends a meeting's title until 「終了」 completes it (ADR-068).
+    public static let unfinishedMeetingTitleSuffix = "（途中まで）"
+
+    /// A meeting that is still running, or that ended without 「終了」 (the app went down). The chat never
+    /// reads it, whichever model answers (ADR-069); completing it, or a title without the mark, lifts that.
+    public var isUnfinishedMeeting: Bool {
+        origin == .journal && source == .voice && (title?.hasSuffix(Self.unfinishedMeetingTitleSuffix) ?? false)
+    }
+}
+
+/// The texts of a saved entry after a person corrected them. A blank transcript or title is stored as none.
+public struct JournalEdit: Sendable, Equatable {
+    public let body: String
+    public let transcript: String?
+    public let title: String?
+
+    public init(body: String, transcript: String?, title: String?) {
+        self.body = body
+        self.transcript = Self.isBlank(transcript) ? nil : transcript
+        self.title = Self.isBlank(title) ? nil : title?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// An entry without a body would be an empty row in the list.
+    public var isSavable: Bool { !Self.isBlank(body) }
+
+    public func changes(_ entry: JournalEntry) -> Bool {
+        self != JournalEdit(body: entry.body, transcript: entry.transcript, title: entry.title)
+    }
+
+    private static func isBlank(_ text: String?) -> Bool {
+        (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 
@@ -59,6 +97,9 @@ public struct NewJournalEntry: Sendable {
 /// Storage for journal entries. Every list is newest first.
 public protocol JournalStore: Sendable {
     func add(_ entry: NewJournalEntry) async throws -> JournalEntry
+    /// Adds the entry, or replaces the texts (body, transcript, title) of the stored one with the same id.
+    /// A running meeting saves its progress with this, always under one id.
+    func upsert(_ entry: NewJournalEntry) async throws -> JournalEntry
     func all() async throws -> [JournalEntry]
     func search(_ query: String) async throws -> [JournalEntry]
     /// Includes `interval.start`, excludes `interval.end`.
@@ -68,6 +109,8 @@ public protocol JournalStore: Sendable {
     func entry(id: UUID) async throws -> JournalEntry?
     /// Replaces the body only; everything else is kept. Nil when there is no such entry.
     func update(id: UUID, body: String) async throws -> JournalEntry?
+    /// A person's correction: replaces the texts and sets `editedAt`. Nil when there is no such entry.
+    func edit(id: UUID, _ edit: JournalEdit) async throws -> JournalEntry?
     func delete(id: UUID) async throws -> Bool
     func deleteAll() async throws
 }
@@ -88,6 +131,18 @@ public actor InMemoryJournalStore: JournalStore {
         )
         stored.append(added)
         return added
+    }
+
+    public func upsert(_ entry: NewJournalEntry) async throws -> JournalEntry {
+        guard let id = entry.id, let index = stored.firstIndex(where: { $0.id == id }) else {
+            return try await add(entry)
+        }
+        let old = stored[index]
+        let updated = JournalEntry(
+            id: old.id, createdAt: old.createdAt, source: old.source, origin: old.origin,
+            body: entry.body, transcript: entry.transcript, title: entry.title, editedAt: old.editedAt)
+        stored[index] = updated
+        return updated
     }
 
     public func all() async throws -> [JournalEntry] { newestFirst(stored) }
@@ -116,7 +171,17 @@ public actor InMemoryJournalStore: JournalStore {
         let old = stored[index]
         let updated = JournalEntry(
             id: old.id, createdAt: old.createdAt, source: old.source, origin: old.origin,
-            body: body, transcript: old.transcript, title: old.title)
+            body: body, transcript: old.transcript, title: old.title, editedAt: old.editedAt)
+        stored[index] = updated
+        return updated
+    }
+
+    public func edit(id: UUID, _ edit: JournalEdit) async throws -> JournalEntry? {
+        guard let index = stored.firstIndex(where: { $0.id == id }) else { return nil }
+        let old = stored[index]
+        let updated = JournalEntry(
+            id: old.id, createdAt: old.createdAt, source: old.source, origin: old.origin,
+            body: edit.body, transcript: edit.transcript, title: edit.title, editedAt: now())
         stored[index] = updated
         return updated
     }
@@ -141,7 +206,7 @@ public actor InMemoryJournalStore: JournalStore {
 
 /// The `NoteStore` view of a journal, used by the Claude chat's note tools.
 /// Its `NoteStore` methods only see entries those tools saved (`.noteTool`); its
-/// `MemoryReading` side also exposes journal entries, read-only.
+/// `MemoryReading` side also exposes journal entries, read-only and without unfinished meetings.
 public struct JournalNoteStore: NoteStore, MemoryReading {
     private let journal: any JournalStore
 
@@ -173,11 +238,11 @@ public struct JournalNoteStore: NoteStore, MemoryReading {
     }
 
     public func allMemory() async throws -> [MemoryItem] {
-        try await journal.all().map(Self.item(from:))
+        try await journal.all().filter { !$0.isUnfinishedMeeting }.map(Self.item(from:))
     }
 
     public func searchMemory(_ query: String) async throws -> [MemoryItem] {
-        try await journal.search(query).map(Self.item(from:))
+        try await journal.search(query).filter { !$0.isUnfinishedMeeting }.map(Self.item(from:))
     }
 
     public func delete(id: UUID) async throws -> Bool {

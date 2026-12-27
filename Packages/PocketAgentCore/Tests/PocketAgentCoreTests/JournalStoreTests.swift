@@ -141,6 +141,43 @@ struct JournalStoreTests {
         #expect(try await store.update(id: UUID(), body: "x") == nil)
     }
 
+    @Test func editReplacesTheTextsAndMarksTheEntry() async throws {
+        let store = makeStore()  // createdAt = 1, editedAt = 2
+        let added = try await store.add(
+            NewJournalEntry(source: .voice, origin: .journal, body: "先幅", transcript: "先幅の件", title: "旧"))
+        #expect(added.editedAt == nil)
+        let edited = try #require(try await store.edit(
+            id: added.id, JournalEdit(body: "線幅", transcript: "線幅の件", title: " 新 ")))
+        #expect(edited == JournalEntry(
+            id: added.id, createdAt: added.createdAt, source: .voice, origin: .journal,
+            body: "線幅", transcript: "線幅の件", title: "新", editedAt: Date(timeIntervalSince1970: 2)))
+        #expect(try await store.entry(id: added.id) == edited)
+        #expect(try await store.edit(id: UUID(), JournalEdit(body: "x", transcript: nil, title: nil)) == nil)
+    }
+
+    @Test func journalEditKnowsBlanksAndChanges() {
+        let entry = JournalEntry(createdAt: Date(timeIntervalSince1970: 1), source: .text, origin: .journal, body: "本文")
+        // The edit screen hands empty strings over for a missing title and transcript.
+        #expect(!JournalEdit(body: "本文", transcript: "", title: "").changes(entry))
+        #expect(JournalEdit(body: "本文", transcript: "", title: "見出し").changes(entry))
+        #expect(JournalEdit(body: "本文", transcript: nil, title: nil).isSavable)
+        #expect(!JournalEdit(body: " \n", transcript: "原文", title: nil).isSavable)
+    }
+
+    @Test func upsertAddsOnceThenReplacesTheTexts() async throws {
+        let store = makeStore()
+        let id = UUID()
+        let first = try await store.upsert(
+            NewJournalEntry(source: .voice, origin: .journal, body: "1", title: "途中", id: id))
+        let second = try await store.upsert(
+            NewJournalEntry(source: .voice, origin: .journal, body: "要点", transcript: "1\n2", title: "完了", id: id))
+        #expect(first.id == id)
+        #expect(second == JournalEntry(
+            id: id, createdAt: first.createdAt, source: .voice, origin: .journal,
+            body: "要点", transcript: "1\n2", title: "完了"))
+        #expect(try await store.all() == [second])
+    }
+
     @Test func noteProjectionUpdatesOnlyNoteToolEntries() async throws {
         let journal = makeStore()
         let diary = try await journal.add(new("日誌", origin: .journal))
@@ -162,5 +199,36 @@ struct JournalStoreTests {
         #expect(memory.map(\.title) == [nil, "散歩"])
         #expect(try await notes.searchMemory("散歩").map(\.kind) == [.journal])
         #expect(try await notes.all().map(\.text) == ["牛乳"])
+    }
+
+    @Test func onlyAMeetingWithoutItsEndIsUnfinished() {
+        func entry(
+            _ title: String?, source: JournalEntry.Source = .voice, origin: JournalEntry.Origin = .journal
+        ) -> JournalEntry {
+            JournalEntry(
+                createdAt: Date(timeIntervalSince1970: 1), source: source, origin: origin, body: "本文", title: title)
+        }
+        #expect(entry("会議 12/28 10:00（途中まで）").isUnfinishedMeeting)
+        #expect(!entry("会議 12/28 10:00").isUnfinishedMeeting)
+        #expect(!entry("（途中まで）読んだ本").isUnfinishedMeeting)
+        #expect(!entry(nil).isUnfinishedMeeting)
+        #expect(!entry("本の感想（途中まで）", source: .text).isUnfinishedMeeting)
+        #expect(!entry("メモ（途中まで）", origin: .noteTool).isUnfinishedMeeting)
+    }
+
+    @Test func chatMemoryLeavesOutAMeetingUntilItIsCompleted() async throws {
+        let journal = makeStore()
+        let notes = JournalNoteStore(journal: journal)
+        let id = UUID()
+        _ = try await journal.upsert(NewJournalEntry(
+            source: .voice, origin: .journal, body: "人事の話", title: "会議 12/28 10:00（途中まで）", id: id))
+        #expect(try await notes.allMemory().isEmpty)
+        #expect(try await notes.searchMemory("人事").isEmpty)
+        #expect(try await journal.all().count == 1)  // the store itself still has it
+
+        _ = try await journal.upsert(NewJournalEntry(
+            source: .voice, origin: .journal, body: "人事の話", title: "人事の相談", id: id))
+        #expect(try await notes.allMemory().map(\.text) == ["人事の話"])
+        #expect(try await notes.searchMemory("人事").count == 1)
     }
 }

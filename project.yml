@@ -60,6 +60,8 @@ targets:
       properties:
         # Meeting mode keeps recording and transcribing while the phone is locked.
         UIBackgroundModes: [audio]
+        # App lock (ADR-069). Without this text iOS refuses Face ID.
+        NSFaceIDUsageDescription: アプリのロックを解除するときに、本人か確かめるために使用します
     dependencies:
       - package: PocketAgentCore
       - package: PocketAgentRuntime

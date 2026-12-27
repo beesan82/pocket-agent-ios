@@ -33,6 +33,7 @@ struct SettingsView: View {
     /// Read once, when the user taps download (as in ModelDownloadFlow).
     @State private var networkProbe = NetworkCostProbe()
     @State private var erasing = false
+    @State private var confirmClaude = false
 
     private struct PendingPlamoDownload {
         let isExpensive: Bool
@@ -47,6 +48,12 @@ struct SettingsView: View {
         Form {
             Section {
                 choiceRow(.claude, title: "Claude")
+                    .alert(ModelSwitchRule.confirmationTitle, isPresented: $confirmClaude) {
+                        Button("Claudeに切り替える") { settings.choice = .claude }
+                        Button("キャンセル", role: .cancel) {}
+                    } message: {
+                        Text(ModelSwitchRule.confirmationMessage)
+                    }
                 SecureField("APIキーを貼り付け", text: $keyInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -92,6 +99,8 @@ struct SettingsView: View {
             } footer: {
                 Text("記録の要約と会議の要点は、Apple を選んでいて使える端末なら Apple、それ以外はダウンロードモデルで作ります（Claude は使いません）。ダウンロードモデルとAppleは端末内で処理し、外部へ送信しません。チャットで Claude を選んでいるときは、質問に関係する日誌・会議の内容も Anthropic へ送られます。")
             }
+
+            AppLockSettingsSection()
 
             translationSection
 
@@ -142,7 +151,11 @@ struct SettingsView: View {
 
     private func choiceRow(_ choice: ModelChoice, title: String) -> some View {
         Button {
-            settings.choice = choice
+            if ModelSwitchRule.needsConfirmation(from: settings.choice, to: choice) {
+                confirmClaude = true
+            } else {
+                settings.choice = choice
+            }
         } label: {
             HStack {
                 Text(title)

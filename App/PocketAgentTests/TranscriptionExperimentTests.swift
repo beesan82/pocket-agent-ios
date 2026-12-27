@@ -66,6 +66,18 @@ struct TranscriptionExperimentTests {
         #expect(outcome.onLogLine == outcome.onResult.logLine + " dict=on termerrors=0 corrections=4")
     }
 
+    /// The official C value must not depend on where the engine ends its final results.
+    @Test func dictionaryFixesPassageCSplitInMidSentence() throws {
+        let cut = try #require(observedC.range(of: "1部で企画"))
+        let segments = [String(observedC[..<cut.lowerBound]), String(observedC[cut.lowerBound...])]
+            .map { TranscriptionSegmentCandidates(text: $0, alternatives: []) }
+        let outcome = try #require(TranscriptionExperiment.evaluateDictionary(
+            passage: .meetingTechnical, segments: segments))
+        #expect(outcome.correctionCount == 4)
+        #expect(outcome.onTermErrorCount == 0)
+        #expect(outcome.onResult.cer == 0)
+    }
+
     @Test func dictionaryAppliesPerSegment() throws {
         let segments = [
             TranscriptionSegmentCandidates(text: "路行装置の", alternatives: []),

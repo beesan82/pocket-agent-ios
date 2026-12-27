@@ -232,4 +232,64 @@ struct JournalPersistenceTests {
         #expect(try await store.entry(id: a.id) == updated)
         #expect(try await store.update(id: UUID(), body: "x") == nil)
     }
+
+    @Test func editIsStoredWithItsDate() async throws {
+        let store = SwiftDataJournalStore(modelContainer: container)
+        let added = try await store.add(NewJournalEntry(
+            source: .voice, origin: .journal, body: "先幅", transcript: "先幅の件", title: "旧"))
+        let edited = try #require(try await store.edit(
+            id: added.id, JournalEdit(body: "線幅", transcript: "線幅の件", title: "新")))
+        #expect(edited.body == "線幅")
+        #expect(edited.transcript == "線幅の件")
+        #expect(edited.title == "新")
+        #expect(edited.createdAt == added.createdAt)
+        #expect(edited.editedAt != nil)
+        #expect(try await store.entry(id: added.id) == edited)
+        #expect(try await store.search("線幅").map(\.id) == [added.id])
+        #expect(try await store.edit(id: UUID(), JournalEdit(body: "x", transcript: nil, title: nil)) == nil)
+    }
+
+    @Test func upsertKeepsOneEntryPerID() async throws {
+        let store = SwiftDataJournalStore(modelContainer: container)
+        let id = UUID()
+        let first = try await store.upsert(NewJournalEntry(
+            source: .voice, origin: .journal, body: "1", title: "途中", id: id))
+        let second = try await store.upsert(NewJournalEntry(
+            source: .voice, origin: .journal, body: "要点", transcript: "1\n2", title: "完了", id: id))
+        #expect(second.createdAt == first.createdAt)
+        #expect(try await store.all() == [second])
+        #expect(second.body == "要点" && second.transcript == "1\n2" && second.title == "完了")
+    }
+
+    /// A store written by the previous build (V2) opens with its entries, and they can be edited.
+    @Test func storeOfThePreviousVersionIsMigrated() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "journal-v2-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "store.sqlite")
+        let id = UUID()
+        try writeV2Store(at: url, id: id)
+
+        let migrated = try AppModelContainer.make(url: url)
+        let store = SwiftDataJournalStore(modelContainer: migrated)
+        let entry = try #require(try await store.entry(id: id))
+        #expect(entry.body == "要点")
+        #expect(entry.transcript == "[00:01] 原文")
+        #expect(entry.title == "会議")
+        #expect(entry.editedAt == nil)
+        #expect(try await store.edit(id: id, JournalEdit(body: "直した", transcript: nil, title: nil))?.editedAt != nil)
+    }
+
+    private func writeV2Store(at url: URL, id: UUID) throws {
+        let schema = Schema(versionedSchema: PocketAgentSchemaV2.self)
+        let old = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url)])
+        // A ModelContext crashes if its container is released.
+        try withExtendedLifetime(old) {
+            let context = ModelContext(old)
+            context.insert(PocketAgentSchemaV2.JournalEntryRecord(
+                id: id, createdAt: Date(timeIntervalSince1970: 1_800_000_000), sequence: 1, sourceRaw: "voice",
+                originRaw: "journal", body: "要点", transcript: "[00:01] 原文", title: "会議"))
+            try context.save()
+        }
+    }
 }

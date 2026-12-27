@@ -26,7 +26,7 @@ struct BilingualTermCorrectionTests {
         let translator: FakeTranslator
     }
 
-    private func make(languages: [String] = ["ja", "en"]) -> Setup {
+    private func make(languages: [String] = ["ja", "en"], userTerms: [UserTerm] = []) -> Setup {
         let single = FakeTranscriptSource()
         let two = FakeTranscriptSource()
         let store = InMemoryJournalStore()
@@ -34,7 +34,7 @@ struct BilingualTermCorrectionTests {
         let translator = FakeTranslator()
         let session = MeetingSession(
             source: single, bilingualSource: two, translator: translator, store: store,
-            assistant: nil, now: { clock.now })
+            assistant: nil, now: { clock.now }, userTerms: { userTerms })
         session.setLanguages(languages)
         return Setup(session: session, bilingual: two, translator: translator)
     }
@@ -65,6 +65,19 @@ struct BilingualTermCorrectionTests {
 
         #expect(setup.session.segments.count == 1)
         #expect(setup.session.segments.first?.text == correctedC)
+    }
+
+    @Test func wordsTheUserTaughtApplyToAcceptedJapanese() async throws {
+        let setup = make(userTerms: [try #require(UserTerm(misrecognition: "佐時", correction: "佐事"))])
+        await setup.session.start()
+
+        setup.bilingual.yield(candidate("ja", "佐時さんに連絡", confidence: 0.9, start: 1, end: 2, arrivedAt: 2.1))
+        await settle()
+        setup.bilingual.elapsed = 4
+        setup.session.tick()
+        await settle()
+
+        #expect(setup.session.segments.first?.text == "佐事さんに連絡")
     }
 
     @Test func correctedJapaneseTextIsWhatGetsTranslated() async throws {

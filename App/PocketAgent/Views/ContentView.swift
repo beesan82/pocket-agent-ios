@@ -15,6 +15,7 @@ struct ContentView: View {
     let meeting: MeetingSession
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AppLockController.self) private var lock
 
     var body: some View {
         RootTabView(
@@ -22,8 +23,9 @@ struct ContentView: View {
             mlxStore: mlxStore, mlxRuntime: mlxRuntime, measurementLog: measurementLog,
             developer: developer, tokenStore: tokenStore, journal: journal, meeting: meeting)
             // Watched here, not in the meeting tab: notes catch up on return whichever tab is open.
-            .onChange(of: scenePhase, initial: true) { _, phase in
-                meeting.setForeground(phase == .active)
+            // Behind the lock screen a meeting records and transcribes but generates nothing (ADR-069).
+            .onChange(of: scenePhase == .active && !lock.isLocked, initial: true) { _, inFront in
+                meeting.setForeground(inFront)
             }
     }
 }

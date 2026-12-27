@@ -18,6 +18,7 @@ struct MeetingView: View {
 
     @State private var speechMessage: String?
     @State private var confirmInstall = false
+    @State private var confirmDiscardUnsaved = false
     @State private var modelTask: Task<Void, Never>?
     /// Two languages (ja/en) for the next meeting, remembered between launches.
     /// The meeting's languages, remembered between launches: language 1, and language 2 ("" = none).
@@ -128,6 +129,14 @@ struct MeetingView: View {
             Button("ダウンロード") { installAssets() }
             Button("キャンセル", role: .cancel) {}
         }
+        .confirmationDialog(
+            "前の会議をまだ保存できていません。保存せずに始めると、途中保存できた所までしか残りません。",
+            isPresented: $confirmDiscardUnsaved, titleVisibility: .visible
+        ) {
+            Button("もう一度保存") { Task { await meeting.retrySave() } }
+            Button("保存せずに開始", role: .destructive) { startMeeting(discardingUnsaved: true) }
+            Button("キャンセル", role: .cancel) {}
+        }
     }
 
     // MARK: Start
@@ -149,7 +158,7 @@ struct MeetingView: View {
                 EmptyView()
             }
             Button {
-                startMeeting()
+                if meeting.hasUnsavedMeeting { confirmDiscardUnsaved = true } else { startMeeting() }
             } label: {
                 Label("会議を開始", systemImage: "waveform")
                     .font(.title2)
@@ -262,6 +271,11 @@ struct MeetingView: View {
         VStack(spacing: 0) {
             header
                 .padding()
+            if meeting.checkpointFailed, meeting.state != .finishing {
+                Text(MeetingSession.checkpointFailedText)
+                    .font(.footnote).foregroundStyle(.red)
+                    .padding(.bottom, 8)
+            }
             notesCard
                 .padding(.horizontal)
             if meeting.bilingual, meeting.translator == nil {
@@ -504,7 +518,7 @@ struct MeetingView: View {
         try await box.session.prepareTranslation()
     }
 
-    private func startMeeting() {
+    private func startMeeting(discardingUnsaved: Bool = false) {
         speechMessage = nil
         modelTask?.cancel()
         let current = backend
@@ -524,7 +538,7 @@ struct MeetingView: View {
                 }
             }
             // Recording first; the model (Apple at once, the downloaded one after a load) follows.
-            await meeting.start()
+            await meeting.start(discardingUnsaved: discardingUnsaved)
             guard !Task.isCancelled else { return }
             if case .failed = meeting.state { return }
             meeting.batchCharacterBudget = JournalModelRule.contextCharacterBudget(for: current)

@@ -25,6 +25,9 @@ struct JournalView: View {
     @State private var speechMessage: String?
     @State private var confirmInstall = false
     @State private var capture: CaptureRequest?
+    /// A recording ended by the app lock: opened after unlocking, kept as the draft until then.
+    @State private var heldCapture: CaptureRequest?
+    @Environment(AppLockController.self) private var lock
     @State private var reloadToken = 0
     @FocusState private var inputFocused: Bool
 
@@ -92,7 +95,7 @@ struct JournalView: View {
             if let deleteError {
                 Text(deleteError).foregroundStyle(.red)
             }
-            if loaded, entries.isEmpty, listError == nil {
+            if loaded, visibleEntries.isEmpty, listError == nil {
                 Text(isSearching ? "見つかりませんでした。" : "日誌はまだありません。下の録音ボタンかテキスト欄から記録しましょう。")
                     .foregroundStyle(.secondary)
             }
@@ -100,7 +103,9 @@ struct JournalView: View {
                 Section(section.day.formatted(.dateTime.year().month().day().weekday())) {
                     ForEach(section.entries) { entry in
                         NavigationLink {
-                            JournalEntryDetailView(entry: entry)
+                            EditableRecordView(entry: entry, journal: journal) { entry in
+                                JournalEntryDetailView(entry: entry)
+                            }
                         } label: {
                             JournalRow(entry: entry)
                         }
@@ -131,6 +136,15 @@ struct JournalView: View {
                 .accessibilityLabel("設定")
                 .disabled(isRecordingBusy)
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    UserTermsView()
+                } label: {
+                    Image(systemName: "character.book.closed")
+                }
+                .accessibilityLabel("辞書")
+                .disabled(isRecordingBusy)
+            }
         }
         .safeAreaInset(edge: .bottom) { recorder }
         .task(id: TaskKey(query: query, token: reloadToken)) { await reload() }
@@ -157,6 +171,14 @@ struct JournalView: View {
             Button("キャンセル", role: .cancel) {}
         }
         .onDisappear { stopRecordingOnLeave() }
+        .onChange(of: lock.isLocked) { _, locked in
+            if locked {
+                stopRecordingOnLeave()
+            } else if let held = heldCapture {
+                heldCapture = nil
+                capture = held
+            }
+        }
         .confirmationDialog("下書きを破棄しますか？", isPresented: $confirmDiscardDraft, titleVisibility: .visible) {
             Button("破棄", role: .destructive) {
                 do { try drafts.clear() }
@@ -205,11 +227,17 @@ struct JournalView: View {
         let entries: [JournalEntry]
     }
 
+    /// Without the entry a running or not yet saved meeting is still writing: the row at the top stands for it.
+    private var visibleEntries: [JournalEntry] {
+        guard let unfinished = meeting.unfinishedEntryID else { return entries }
+        return entries.filter { $0.id != unfinished }
+    }
+
     /// Entries arrive newest first; grouping keeps that order in each day.
     private var sections: [DaySection] {
         let calendar = Calendar.current
         var result: [DaySection] = []
-        for entry in entries {
+        for entry in visibleEntries {
             let day = calendar.startOfDay(for: entry.createdAt)
             if let last = result.last, last.day == day {
                 result[result.count - 1] = DaySection(day: day, entries: last.entries + [entry])
@@ -356,7 +384,7 @@ struct JournalView: View {
         }
     }
 
-    /// Leaving the tab ends the recording; what was recognized still opens for saving.
+    /// Leaving the tab, or locking the app, ends the recording; what was recognized still opens for saving.
     private func stopRecordingOnLeave() {
         guard isRecordingBusy else { return }
         let wasRecording = speech.state == .recording
@@ -375,7 +403,16 @@ struct JournalView: View {
             speechMessage = "音声を認識できませんでした。もう一度お試しください。"
             return
         }
-        capture = CaptureRequest(source: .voice, transcript: text)
+        guard lock.isLocked else {
+            capture = CaptureRequest(source: .voice, transcript: text)
+            return
+        }
+        // Not opened behind the lock: the sheet would load a model and summarize there. Written down
+        // at once, because the app may be ended before it is unlocked. Recording needs an empty draft
+        // slot, so nothing is overwritten.
+        let draft = JournalDraft(source: .voice, transcript: text)
+        do { try drafts.save(draft) } catch { /* Shown by the store; the text stays in memory. */ }
+        heldCapture = CaptureRequest(source: .voice, transcript: text, draft: draft)
     }
 
     private func installAssets() {
@@ -403,7 +440,8 @@ private struct JournalRow: View {
                     Text(title).font(.headline).lineLimit(1)
                 }
                 Text(entry.body).lineLimit(2)
-                Text(entry.createdAt.formatted(date: .omitted, time: .shortened))
+                Text(entry.createdAt.formatted(date: .omitted, time: .shortened)
+                    + (entry.editedAt == nil ? "" : "・編集済み"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -432,6 +470,10 @@ struct JournalEntryDetailView: View {
                     systemImage: entry.source == .voice ? "mic" : "text.alignleft")
                 if entry.origin == .noteTool {
                     Text("チャットのメモ機能で保存").foregroundStyle(.secondary)
+                }
+                if entry.isUnfinishedMeeting {
+                    Text("終了していない会議なので、チャットの回答には使いません。使うには、見出しの「（途中まで）」を消してください。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
