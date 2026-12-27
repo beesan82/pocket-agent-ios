@@ -59,12 +59,15 @@ private final class ReadAloudRecorder {
     final class Player: SpeechAudioPlaying {
         var onInterrupted: (@MainActor () -> Void)?
         private(set) var stops = 0
+        private(set) var isPlaying = false
         private let recorder: ReadAloudRecorder
 
         init(recorder: ReadAloudRecorder) { self.recorder = recorder }
 
         func play(_ samples: [Float], started: () -> Void) async throws {
             try Task.checkCancellation()
+            isPlaying = true
+            defer { isPlaying = false }
             recorder.play(samples)
             started()
             while !recorder.playsAtOnce { try await Task.sleep(for: .milliseconds(1)) }
@@ -90,13 +93,9 @@ private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
 struct ReadAloudControllerTests {
     private let recorder = ReadAloudRecorder()
 
-    /// Long enough for a wrong implementation to take its next step.
-    private func settle() async throws {
-        try await Task.sleep(for: .milliseconds(30))
-    }
-
     @Test func readsTheNewPartOfTheReplyInOrder() async throws {
         let controller = recorder.makeController()
+        defer { controller.stop() }
         controller.beginReply(voice: .mio)
         #expect(controller.state == .idle)
 
@@ -104,52 +103,57 @@ struct ReadAloudControllerTests {
         controller.feed(cumulativeText: "一つ目です。二つ")
         #expect(controller.state == .speaking)
         // The first sentence is read while the reply is still being generated.
-        #expect(try await waitUntil { recorder.played == ["一つ目です。"] })
+        try #require(try await waitUntil { recorder.played == ["一つ目です。"] })
 
         controller.feed(cumulativeText: "一つ目です。二つ目です。三つ目")
         controller.finish()
 
-        #expect(try await waitUntil { controller.state == .idle })
+        try #require(try await waitUntil { controller.state == .idle })
         #expect(recorder.played == ["一つ目です。", "二つ目です。", "三つ目"])
         #expect(recorder.voices == [.mio, .mio, .mio])
     }
 
     @Test func aRewrittenReplyIsNotReadTwice() async throws {
         let controller = recorder.makeController()
+        defer { controller.stop() }
         controller.beginReply(voice: .yamato)
         controller.feed(cumulativeText: "保存します。\n```json\n{\"text\": \"牛乳。卵\"}\n```")
-        #expect(try await waitUntil { recorder.played == ["保存します。"] })
+        try #require(try await waitUntil { recorder.played == ["保存します。"] })
 
         controller.feed(cumulativeText: "保存します。\n\nメモを保存しました")
         controller.finish()
 
-        #expect(try await waitUntil { controller.state == .idle })
+        try #require(try await waitUntil { controller.state == .idle })
         #expect(recorder.played == ["保存します。", "メモを保存しました"])
     }
 
     @Test func aSegmentThatLeftTheReplyIsNotRead() async throws {
         recorder.playsAtOnce = false
         let controller = recorder.makeController()
+        defer { controller.stop() }
         controller.beginReply(voice: .yamato)
         // Playing 一, with 二 synthesized ahead and 三 waiting.
         controller.feed(cumulativeText: "一です。二です。三です。四")
-        #expect(try await waitUntil { recorder.synthesized.count == 2 })
+        // The synthesis task can get ahead of the playback task on the main actor.
+        try #require(try await waitUntil { recorder.played.count == 1 && recorder.synthesized.count >= 2 })
+        #expect(recorder.synthesized.count == 2)
 
         controller.feed(cumulativeText: "一です。二です。五です。")
         controller.finish()
         recorder.playsAtOnce = true
 
-        #expect(try await waitUntil { controller.state == .idle })
+        try #require(try await waitUntil { controller.state == .idle })
         #expect(recorder.played == ["一です。", "二です。", "五です。"])
     }
 
     @Test func readsAFinishedTextSentenceBySentence() async throws {
         let controller = recorder.makeController()
+        defer { controller.stop() }
 
         controller.speak(text: "## 要点\n- **散歩**した。\n- 牛乳を買った", voice: .yamato)
 
         #expect(controller.state == .speaking)
-        #expect(try await waitUntil { controller.state == .idle })
+        try #require(try await waitUntil { controller.state == .idle })
         #expect(recorder.played == ["要点", "散歩した。", "牛乳を買った"])
         // Ending releases the audio session.
         #expect(recorder.players.map(\.stops) == [1])
@@ -157,8 +161,9 @@ struct ReadAloudControllerTests {
 
     @Test func aTextWithNothingToReadEndsIdle() async throws {
         let controller = recorder.makeController()
+        defer { controller.stop() }
         controller.speak(text: " \n", voice: .yamato)
-        try await settle()
+        try #require(try await waitUntil { recorder.players.first?.stops == 1 })
         #expect(controller.state == .idle)
         #expect(recorder.synthesized.isEmpty)
     }
@@ -166,9 +171,12 @@ struct ReadAloudControllerTests {
     @Test func stopEndsPlaybackLookAheadAndLaterText() async throws {
         recorder.playsAtOnce = false
         let controller = recorder.makeController()
+        defer { controller.stop() }
         controller.beginReply(voice: .yamato)
         controller.feed(cumulativeText: "一です。二です。三です。四")
-        #expect(try await waitUntil { recorder.synthesized.count == 2 })
+        // The synthesis task can get ahead of the playback task on the main actor.
+        try #require(try await waitUntil { recorder.played.count == 1 && recorder.synthesized.count >= 2 })
+        #expect(recorder.synthesized.count == 2)
 
         controller.stop()
         #expect(controller.state == .idle)
@@ -178,7 +186,7 @@ struct ReadAloudControllerTests {
         // The generation goes on, but this reply stays silent.
         controller.feed(cumulativeText: "一です。二です。三です。四です。五です。")
         controller.finish()
-        try await settle()
+        try #require(try await waitUntil { recorder.players.first?.isPlaying == false })
         #expect(controller.state == .idle)
         #expect(recorder.synthesized == ["一です。", "二です。"])
         #expect(recorder.played == ["一です。"])
@@ -187,14 +195,17 @@ struct ReadAloudControllerTests {
     @Test func aNewReadingStopsThePreviousOneAndReusesTheModel() async throws {
         recorder.playsAtOnce = false
         let controller = recorder.makeController()
+        defer { controller.stop() }
         controller.speak(text: "古い一です。古い二です。古い三です。", voice: .yamato)
-        #expect(try await waitUntil { recorder.synthesized.count == 2 })
+        // The synthesis task can get ahead of the playback task on the main actor.
+        try #require(try await waitUntil { recorder.played.count == 1 && recorder.synthesized.count >= 2 })
+        #expect(recorder.synthesized.count == 2)
 
         controller.speak(text: "新しい文です。", voice: .yamato)
         #expect(recorder.players.first?.stops == 1)
         recorder.playsAtOnce = true
 
-        #expect(try await waitUntil { controller.state == .idle })
+        try #require(try await waitUntil { controller.state == .idle })
         #expect(recorder.played == ["古い一です。", "新しい文です。"])
         #expect(recorder.loads == 1)
     }
@@ -202,40 +213,40 @@ struct ReadAloudControllerTests {
     @Test func anInterruptionStopsTheReading() async throws {
         recorder.playsAtOnce = false
         let controller = recorder.makeController()
+        defer { controller.stop() }
         controller.speak(text: "一です。二です。", voice: .yamato)
-        #expect(try await waitUntil { recorder.played.count == 1 })
+        try #require(try await waitUntil { recorder.played.count == 1 })
 
         recorder.players.first?.onInterrupted?()
 
         #expect(controller.state == .idle)
         recorder.playsAtOnce = true
-        try await settle()
+        try #require(try await waitUntil { recorder.players.first?.isPlaying == false })
         #expect(recorder.played == ["一です。"])
     }
 
-    @Test func withoutTheModelNothingIsLoadedOrSynthesized() async throws {
+    @Test func withoutTheModelNothingIsLoadedOrSynthesized() {
         recorder.directory = nil
         let controller = recorder.makeController()
+        defer { controller.stop() }
 
         controller.beginReply(voice: .yamato)
         controller.feed(cumulativeText: "一です。二です。")
         controller.finish()
-        try await settle()
         #expect(controller.state == .unavailable(.modelNotDownloaded))
 
         controller.speak(text: "一です。", voice: .yamato)
-        try await settle()
         #expect(controller.state == .unavailable(.modelNotDownloaded))
         #expect(recorder.loads == 0)
         #expect(recorder.synthesized.isEmpty)
     }
 
-    @Test func neverReadsWhileRecording() async throws {
+    @Test func neverReadsWhileRecording() {
         recorder.recording = true
         let controller = recorder.makeController()
+        defer { controller.stop() }
 
         controller.speak(text: "一です。", voice: .yamato)
-        try await settle()
 
         #expect(controller.state == .unavailable(.recording))
         #expect(recorder.players.isEmpty)
@@ -244,14 +255,14 @@ struct ReadAloudControllerTests {
     @Test func aFailedLoadIsShownAndTriedAgainOnlyByTheNextReading() async throws {
         recorder.loadFails = true
         let controller = recorder.makeController()
+        defer { controller.stop() }
         controller.speak(text: "一です。二です。", voice: .yamato)
-        #expect(try await waitUntil { controller.state == .unavailable(.failed) })
-        try await settle()
+        try #require(try await waitUntil { controller.state == .unavailable(.failed) })
         #expect(recorder.loads == 1)
 
         recorder.loadFails = false
         controller.speak(text: "三です。", voice: .yamato)
-        #expect(try await waitUntil { controller.state == .idle })
+        try #require(try await waitUntil { controller.state == .idle })
         #expect(recorder.loads == 2)
         #expect(recorder.played == ["三です。"])
     }
@@ -294,24 +305,26 @@ struct ChatReadAloudTests {
         let runner = GatedTurnRunner()
         let session = try makeSession(.mlxLocal, onDevice: FakeOnDeviceModel(runner: runner))
 
+        defer { session.stop() }
         session.send("やあ")
-        #expect(try await waitUntil { runner.calls.count == 1 })
+        try #require(try await waitUntil { runner.calls.count == 1 })
         runner.yield("こんにちは。元気")
-        #expect(try await waitUntil { recorder.played == ["こんにちは。"] })
+        try #require(try await waitUntil { recorder.played == ["こんにちは。"] })
         #expect(session.status == .running)
         runner.yield("です。")
         runner.finish()
 
-        #expect(try await waitUntil { session.status == .idle && controller.state == .idle })
+        try #require(try await waitUntil { session.status == .idle && controller.state == .idle })
         #expect(recorder.played == ["こんにちは。", "元気です。"])
     }
 
     @Test func aClaudeReplyIsReadWhenItArrives() async throws {
         let session = try makeSession(.claude, claude: FakeLLMClient([.finish("こんにちは。元気です。")]))
 
+        defer { session.stop() }
         session.send("やあ")
 
-        #expect(try await waitUntil { recorder.played.count == 2 })
+        try #require(try await waitUntil { session.status == .idle && controller.state == .idle })
         #expect(recorder.played == ["こんにちは。", "元気です。"])
     }
 
@@ -319,10 +332,11 @@ struct ChatReadAloudTests {
         recorder.playsAtOnce = false
         let runner = GatedTurnRunner()
         let session = try makeSession(.mlxLocal, onDevice: FakeOnDeviceModel(runner: runner))
+        defer { session.stop() }
         session.send("やあ")
-        #expect(try await waitUntil { runner.calls.count == 1 })
+        try #require(try await waitUntil { runner.calls.count == 1 })
         runner.yield("一です。二です。三")
-        #expect(try await waitUntil { controller.state == .speaking && recorder.played.count == 1 })
+        try #require(try await waitUntil { controller.state == .speaking && recorder.played.count == 1 })
 
         session.stop()
 
@@ -335,15 +349,16 @@ struct ChatReadAloudTests {
         let runner = GatedTurnRunner()
         let local = FakeOnDeviceModel(runner: runner)
         let session = try makeSession(.mlxLocal, onDevice: local)
+        defer { session.stop() }
         session.send("やあ")
-        #expect(try await waitUntil { runner.calls.count == 1 })
+        try #require(try await waitUntil { runner.calls.count == 1 })
         runner.yield("一です。二です。三")
-        #expect(try await waitUntil { recorder.played.count == 1 })
+        try #require(try await waitUntil { recorder.played.count == 1 })
 
         local.reasons[.mlxLocal] = .unloadedForMemory
         runner.finish()
 
-        #expect(try await waitUntil { !session.isBusy })
+        try #require(try await waitUntil { !session.isBusy })
         #expect(controller.state == .idle)
         #expect(recorder.players.first?.stops == 1)
     }
@@ -352,8 +367,9 @@ struct ChatReadAloudTests {
         recorder.playsAtOnce = false
         let session = try makeSession(
             .mlxLocal, onDevice: FakeOnDeviceModel(runner: ScriptedTurnRunner([[.text("古い返答です。")], []])))
+        defer { session.stop() }
         session.send("一回目")
-        #expect(try await waitUntil { session.status == .idle && recorder.played.count == 1 })
+        try #require(try await waitUntil { session.status == .idle && recorder.played.count == 1 })
 
         session.send("二回目")
 
@@ -365,10 +381,10 @@ struct ChatReadAloudTests {
         settings.readsReplies = false
         let session = try makeSession(.claude, claude: FakeLLMClient([.finish("こんにちは。")]))
 
+        defer { session.stop() }
         session.send("やあ")
 
-        #expect(try await waitUntil { session.status == .idle && session.turns.count == 2 })
-        try await Task.sleep(for: .milliseconds(30))
+        try #require(try await waitUntil { session.status == .idle && session.turns.count == 2 })
         #expect(controller.state == .idle)
         #expect(recorder.loads == 0)
         #expect(recorder.synthesized.isEmpty)
