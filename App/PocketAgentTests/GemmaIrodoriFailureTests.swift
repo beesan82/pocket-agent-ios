@@ -82,7 +82,9 @@ struct GemmaIrodoriFailureTests {
             #expect((summary.detail == nil) == handlesText)
             // The log and the status never carry the description, whatever the phase.
             #expect(!summary.logFields.joined().contains("秘密"))
-            #expect(!phase.failureStatus(summary).contains("秘密"))
+            for speech in GemmaSpeechEngine.allCases {
+                #expect(!phase.failureStatus(summary, speech: speech).contains("秘密"))
+            }
         }
     }
 
@@ -107,15 +109,27 @@ struct GemmaIrodoriFailureTests {
 
     @Test func statusNamesThePhaseAndTheError() {
         let summary = GemmaIrodoriErrorSummary(DescribedError(errorDescription: nil), phase: .gemmaLoad)
-        #expect(GemmaIrodoriPhase.gemmaLoad.failureStatus(summary)
+        #expect(GemmaIrodoriPhase.gemmaLoad.failureStatus(summary, speech: .irodori)
             == "Gemma ロードで失敗しました（DescribedError、Sample.Domain 7）")
+        #expect(GemmaIrodoriPhase.synthesis.failureStatus(summary, speech: .chibi)
+            == "chibi 合成で失敗しました（DescribedError、Sample.Domain 7）")
+    }
+
+    @Test func labelNamesTheSpeechEngineOfTheRun() {
+        #expect(GemmaIrodoriPhase.synthesis.label(speech: .irodori) == "Irodori 合成")
+        #expect(GemmaIrodoriPhase.concurrent.label(speech: .irodori) == "Gemma 生成・Irodori 読み上げ")
+        #expect(GemmaIrodoriPhase.synthesis.label(speech: .chibi) == "chibi 合成")
+        #expect(GemmaIrodoriPhase.concurrent.label(speech: .chibi) == "Gemma 生成・chibi 読み上げ")
     }
 
     @Test func nextStepPointsAtTheFailedPart() {
-        #expect(GemmaIrodoriPhase.gemmaLoad.nextStep.contains("Gemma を削除して再ダウンロード"))
-        #expect(GemmaIrodoriPhase.synthesis.nextStep.contains("Irodori を削除して再ダウンロード"))
-        #expect(GemmaIrodoriPhase.playback.nextStep.contains("出力先"))
-        #expect(GemmaIrodoriPhase.concurrent.nextStep.contains("段階実行"))
-        #expect(GemmaIrodoriPhase.allCases.allSatisfy { !$0.nextStep.contains("\n") })
+        #expect(GemmaIrodoriPhase.synthesis.nextStep(speech: .irodori).contains("Irodori を削除して再ダウンロード"))
+        #expect(GemmaIrodoriPhase.synthesis.nextStep(speech: .chibi).contains("chibi を削除して再ダウンロード"))
+        for speech in GemmaSpeechEngine.allCases {
+            #expect(GemmaIrodoriPhase.gemmaLoad.nextStep(speech: speech).contains("Gemma を削除して再ダウンロード"))
+            #expect(GemmaIrodoriPhase.playback.nextStep(speech: speech).contains("出力先"))
+            #expect(GemmaIrodoriPhase.concurrent.nextStep(speech: speech).contains("段階実行"))
+            #expect(GemmaIrodoriPhase.allCases.allSatisfy { !$0.nextStep(speech: speech).contains("\n") })
+        }
     }
 }

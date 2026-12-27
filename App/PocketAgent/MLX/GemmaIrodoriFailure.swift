@@ -9,16 +9,17 @@ enum GemmaIrodoriPhase: String, CaseIterable, Sendable {
     case synthesis, playback
     case concurrent = "generation_and_speech"
 
-    var label: String {
+    /// Screen text only; the log keeps `rawValue`, which is the same for every speech engine.
+    func label(speech: GemmaSpeechEngine) -> String {
         switch self {
         case .preparing: "準備"
         case .preflight: "開始前チェック"
         case .gemmaLoad: "Gemma ロード"
         case .generation: "Gemma 生成"
         case .gemmaRelease: "Gemma 解放"
-        case .synthesis: "Irodori 合成"
+        case .synthesis: "\(speech.shortName) 合成"
         case .playback: "音声再生"
-        case .concurrent: "Gemma 生成・Irodori 読み上げ"
+        case .concurrent: "Gemma 生成・\(speech.shortName) 読み上げ"
         }
     }
 
@@ -31,7 +32,7 @@ enum GemmaIrodoriPhase: String, CaseIterable, Sendable {
     }
 
     /// One line of advice after a failure. A guess per phase, so it never claims to be the cause.
-    var nextStep: String {
+    func nextStep(speech: GemmaSpeechEngine) -> String {
         switch self {
         case .preparing, .preflight, .gemmaRelease:
             "アプリを開き直してから、もう一度お試しください。"
@@ -40,7 +41,7 @@ enum GemmaIrodoriPhase: String, CaseIterable, Sendable {
         case .generation:
             "アプリを開き直しても失敗する場合は、Gemma を削除して再ダウンロードすると直ることがあります。"
         case .synthesis:
-            "もう一度試しても失敗する場合は、Irodori を削除して再ダウンロードすると直ることがあります。"
+            "もう一度試しても失敗する場合は、\(speech.shortName) を削除して再ダウンロードすると直ることがあります。"
         case .playback:
             "音量と出力先（イヤホンや Bluetooth）を確認してから、もう一度お試しください。"
         case .concurrent:
@@ -48,8 +49,8 @@ enum GemmaIrodoriPhase: String, CaseIterable, Sendable {
         }
     }
 
-    func failureStatus(_ failure: GemmaIrodoriErrorSummary) -> String {
-        "\(label)で失敗しました（\(failure.code)）"
+    func failureStatus(_ failure: GemmaIrodoriErrorSummary, speech: GemmaSpeechEngine) -> String {
+        "\(label(speech: speech))で失敗しました（\(failure.code)）"
     }
 }
 

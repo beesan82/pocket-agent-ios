@@ -71,6 +71,18 @@ jobs:
         if: ${{ !inputs.packages_only }}
         run: bash ci/build-dmeng-xcframework.sh
 
+      - name: Restore chibi.xcframework cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            Vendor/chibi.xcframework
+            Vendor/.chibi-xcframework-version
+          key: chibi-xcframework-v1-${{ hashFiles('ci/build-chibi-xcframework.sh') }}
+
+      - name: Build chibi.xcframework (chibi-runtime, ADR-058)
+        if: ${{ !inputs.packages_only }}
+        run: bash ci/build-chibi-xcframework.sh
+
       - name: Core package tests
         working-directory: Packages/PocketAgentCore
         run: swift test
