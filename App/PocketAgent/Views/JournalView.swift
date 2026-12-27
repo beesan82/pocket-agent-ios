@@ -100,7 +100,9 @@ struct JournalView: View {
                 Section(section.day.formatted(.dateTime.year().month().day().weekday())) {
                     ForEach(section.entries) { entry in
                         NavigationLink {
-                            JournalEntryDetailView(entry: entry)
+                            JournalEntryDetailView(
+                                entry: entry, settings: settings, mlxStore: mlxStore, mlxRuntime: mlxRuntime,
+                                measurementLog: measurementLog)
                         } label: {
                             JournalRow(entry: entry)
                         }
@@ -413,11 +415,33 @@ private struct JournalRow: View {
 /// One entry in full, with the original text when the body is a summary.
 struct JournalEntryDetailView: View {
     let entry: JournalEntry
+    let settings: ModelSettings
+    let mlxStore: MLXModelStore
+    let mlxRuntime: MLXRuntime
+    let measurementLog: MeasurementLog
+
+    @State private var readAloud = ReadAloudController.shared
+    @State private var voiceModel = ChibiModelStore.shared
+
+    /// The body is a summary only when the original text was kept next to it.
+    private var isSummary: Bool { entry.transcript?.isEmpty == false }
 
     var body: some View {
         List {
             Section {
                 Text(entry.body).textSelection(.enabled)
+                if isSummary {
+                    // Only on a tap: a summary is never read by itself (ADR-067).
+                    if readAloud.state != .speaking, voiceModel.readyDirectory != nil {
+                        Button("要約を読み上げる", systemImage: "speaker.wave.2") {
+                            readAloud.speak(text: entry.body, voice: settings.readAloudVoice)
+                        }
+                    }
+                    if readAloud.state != .idle || voiceModel.readyDirectory == nil {
+                        ReadAloudStatusView(
+                            needsModel: true, store: mlxStore, runtime: mlxRuntime, measurementLog: measurementLog)
+                    }
+                }
             } header: {
                 Text(entry.createdAt.formatted(date: .long, time: .shortened))
             }
@@ -437,5 +461,6 @@ struct JournalEntryDetailView: View {
         }
         .navigationTitle(entry.title ?? "記録")
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { readAloud.stop() }
     }
 }

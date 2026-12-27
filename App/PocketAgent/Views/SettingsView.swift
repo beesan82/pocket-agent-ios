@@ -33,6 +33,7 @@ struct SettingsView: View {
     /// Read once, when the user taps download (as in ModelDownloadFlow).
     @State private var networkProbe = NetworkCostProbe()
     @State private var erasing = false
+    @State private var voiceModel = ChibiModelStore.shared
 
     private struct PendingPlamoDownload {
         let isExpensive: Bool
@@ -93,6 +94,8 @@ struct SettingsView: View {
                 Text("記録の要約と会議の要点は、Apple を選んでいて使える端末なら Apple、それ以外はダウンロードモデルで作ります（Claude は使いません）。ダウンロードモデルとAppleは端末内で処理し、外部へ送信しません。チャットで Claude を選んでいるときは、質問に関係する日誌・会議の内容も Anthropic へ送られます。")
             }
 
+            readAloudSection
+
             translationSection
 
             Section {
@@ -151,6 +154,28 @@ struct SettingsView: View {
                     Image(systemName: "checkmark").foregroundStyle(.tint)
                         .accessibilityLabel("選択中")
                 }
+            }
+        }
+    }
+
+    private var readAloudSection: some View {
+        Section {
+            Toggle("チャットの返答を読み上げる", isOn: $settings.readsReplies)
+            Picker("声", selection: $settings.readAloudVoice) {
+                ForEach(ChibiVoice.allCases) { voice in
+                    Text(voice.rawValue).tag(voice)
+                }
+            }
+            if voiceModel.readyDirectory == nil {
+                VoiceModelLink(store: mlxStore, runtime: mlxRuntime, measurementLog: measurementLog)
+            }
+        } header: {
+            Text("読み上げ")
+        } footer: {
+            if voiceModel.readyDirectory == nil {
+                Text("読み上げには声のモデル（chibi-tts、約 \(ModelStorage.sizeText(ChibiModelPins.totalBytes))）が必要です。リンク先の「chibi-tts / chibi-yomi（int4）」でダウンロードしてください。")
+            } else {
+                Text("声は端末内で作り、外部へ送信しません。オフにしても、返答や記録の要約はボタンで読み上げられます。")
             }
         }
     }

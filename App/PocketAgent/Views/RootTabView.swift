@@ -17,6 +17,7 @@ struct RootTabView: View {
     let meeting: MeetingSession
 
     @State private var chatPath = NavigationPath()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -36,6 +37,10 @@ struct RootTabView: View {
                         developer: developer, tokenStore: tokenStore, journal: journal)
                 }
             }
+        }
+        // The background audio mode is for meetings: the voice must not go on after the user left (ADR-067).
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { ReadAloudController.shared.stop() }
         }
     }
 
