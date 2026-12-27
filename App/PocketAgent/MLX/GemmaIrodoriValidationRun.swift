@@ -24,12 +24,27 @@ final class GemmaIrodoriValidationRun {
         var id: Self { self }
     }
 
+    /// The engine and voice that read the generated sentences. Irodori is the default (ADR-058).
+    enum SpeechSource: Sendable {
+        case irodori(directory: URL, voice: Voice)
+        case chibi(directory: URL, voice: ChibiVoice)
+
+        var engine: GemmaSpeechEngine {
+            switch self {
+            case .irodori: .irodori
+            case .chibi: .chibi
+            }
+        }
+    }
+
     enum SentenceState: String {
         case queued = "合成待ち"
         case synthesizing = "合成中"
         case playing = "再生中"
         case finished = "完了"
         case interrupted = "中断"
+        /// chibi-yomi could not read the sentence; nothing was played.
+        case skipped = "読めないためスキップ"
     }
 
     struct Sentence: Identifiable {
@@ -49,6 +64,11 @@ final class GemmaIrodoriValidationRun {
         var processPeak: UInt64?
         var mlxMax: Int64?
         var receivedChunkAfterSynthesisStarted = false
+        // chibi-tts only: model load time, available memory around the load, unreadable sentences.
+        var speechLoad: Double?
+        var availableBeforeSpeechLoad: Int64?
+        var availableAfterSpeechLoad: Int64?
+        var skippedSentences: Int?
     }
 
     typealias Phase = GemmaIrodoriPhase
@@ -68,6 +88,7 @@ final class GemmaIrodoriValidationRun {
     private(set) var measurements = Measurements()
 
     private(set) var mode: GemmaIrodoriValidationMode?
+    private(set) var speechEngine: GemmaSpeechEngine?
     private(set) var preflightAvailableBytes: Int64?
     private(set) var memory = GemmaIrodoriMemoryPolicy()
     private(set) var stopResult: Stop?
@@ -75,18 +96,20 @@ final class GemmaIrodoriValidationRun {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var container: ModelContainer?
     @ObservationIgnored private var synthesisEngine: IrodoriV5Engine?
+    @ObservationIgnored private var chibiSpeaker: ChibiSpeaker?
     @ObservationIgnored private var synthesisStarted = false
     @ObservationIgnored private var player: ValidationAudioPlayer?
     @ObservationIgnored private var phase = Phase.preparing
 
     func start(
-        prompt: String, voice: Voice, mode: GemmaIrodoriValidationMode,
-        gemma: URL, irodori: URL, runtime: MLXRuntime, log: MeasurementLog
+        prompt: String, speech: SpeechSource, mode: GemmaIrodoriValidationMode,
+        gemma: URL, runtime: MLXRuntime, log: MeasurementLog
     ) {
         guard !active else { return }
         active = true
         stopping = false
         self.mode = mode
+        speechEngine = speech.engine
         stopResult = nil
         preflightAvailableBytes = nil
         output = ""
@@ -97,9 +120,9 @@ final class GemmaIrodoriValidationRun {
         phase = .preparing
         status = "準備中"
         task = Task {
-            await perform(prompt: prompt, voice: voice, mode: mode, gemma: gemma,
-                          irodori: irodori, runtime: runtime)
-            for index in sentences.indices where sentences[index].state != .finished {
+            await perform(prompt: prompt, speech: speech, mode: mode, gemma: gemma, runtime: runtime)
+            for index in sentences.indices
+            where sentences[index].state != .finished && sentences[index].state != .skipped {
                 sentences[index].state = .interrupted
             }
             log.append(logLine())
@@ -137,8 +160,8 @@ final class GemmaIrodoriValidationRun {
     }
 
     private func perform(
-        prompt: String, voice: Voice, mode: GemmaIrodoriValidationMode,
-        gemma: URL, irodori: URL, runtime: MLXRuntime
+        prompt: String, speech: SpeechSource, mode: GemmaIrodoriValidationMode,
+        gemma: URL, runtime: MLXRuntime
     ) async {
         let previousCacheLimit = Memory.cacheLimit
         Memory.cacheLimit = min(previousCacheLimit, 64 * 1_048_576)
@@ -154,11 +177,12 @@ final class GemmaIrodoriValidationRun {
             phase = .preflight
             let available = DeviceProbes.availableMemoryBytes()
             preflightAvailableBytes = available
-            if case .stop(let reason) = memory.preflight(mode: mode, availableBytes: available) {
+            if case .stop(let reason) = memory.preflight(
+                mode: mode, speech: speech.engine, availableBytes: available) {
                 requestStop(reason)
             }
             try Task.checkCancellation()
-            try await execute(prompt: prompt, voice: voice, mode: mode, gemma: gemma, irodori: irodori)
+            try await execute(prompt: prompt, speech: speech, mode: mode, gemma: gemma)
             try Task.checkCancellation()
         } catch {
             if stopResult == nil {
@@ -176,6 +200,8 @@ final class GemmaIrodoriValidationRun {
             synthesisEngine = nil
             await engine.unload()
         }
+        // The handles are released with the last reference to the actor.
+        chibiSpeaker = nil
         Memory.clearCache()
 
         switch stopResult?.reason {
@@ -194,7 +220,7 @@ final class GemmaIrodoriValidationRun {
     }
 
     private func execute(
-        prompt: String, voice: Voice, mode: GemmaIrodoriValidationMode, gemma: URL, irodori: URL
+        prompt: String, speech: SpeechSource, mode: GemmaIrodoriValidationMode, gemma: URL
     ) async throws {
         let sampler = Task {
             while !Task.isCancelled {
@@ -234,12 +260,12 @@ final class GemmaIrodoriValidationRun {
             case .speak:
                 phase = .synthesis
                 status = "読み上げ中"
-                try await speak(stream, voice: voice, directory: irodori, startedAt: startedAt)
+                try await speak(stream, speech: speech, startedAt: startedAt)
             case .generateAndSpeak:
                 phase = .concurrent
                 status = "生成と読み上げ"
                 try await generateAndSpeak(loadedGemma(), prompt: prompt, queue: queue, stream: stream,
-                                           voice: voice, irodori: irodori, startedAt: startedAt)
+                                           speech: speech, startedAt: startedAt)
             }
             sampleMemory()
         }
@@ -254,14 +280,14 @@ final class GemmaIrodoriValidationRun {
 
     private func generateAndSpeak(
         _ model: ModelContainer, prompt: String, queue: AsyncStream<Int>.Continuation,
-        stream: AsyncStream<Int>, voice: Voice, irodori: URL, startedAt: ContinuousClock.Instant
+        stream: AsyncStream<Int>, speech: SpeechSource, startedAt: ContinuousClock.Instant
     ) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 try await self.generate(model, prompt: prompt, queue: queue, startedAt: startedAt)
             }
             group.addTask {
-                try await self.speak(stream, voice: voice, directory: irodori, startedAt: startedAt)
+                try await self.speak(stream, speech: speech, startedAt: startedAt)
             }
             // Drain both children and surface the first error so the other child is cancelled.
             for try await _ in group {}
@@ -322,6 +348,17 @@ final class GemmaIrodoriValidationRun {
     }
 
     private func speak(
+        _ queue: AsyncStream<Int>, speech: SpeechSource, startedAt: ContinuousClock.Instant
+    ) async throws {
+        switch speech {
+        case let .irodori(directory, voice):
+            try await speakIrodori(queue, voice: voice, directory: directory, startedAt: startedAt)
+        case let .chibi(directory, voice):
+            try await speakChibi(queue, voice: voice, directory: directory, startedAt: startedAt)
+        }
+    }
+
+    private func speakIrodori(
         _ queue: AsyncStream<Int>, voice: Voice, directory: URL, startedAt: ContinuousClock.Instant
     ) async throws {
         try Task.checkCancellation()
@@ -364,6 +401,57 @@ final class GemmaIrodoriValidationRun {
         }
     }
 
+    /// chibi-tts (ADR-058): RTF is synthesis time over audio length, measured here around the call.
+    /// Memory is the existing sampling (available memory, MLX), plus the available memory around the load.
+    private func speakChibi(
+        _ queue: AsyncStream<Int>, voice: ChibiVoice, directory: URL, startedAt: ContinuousClock.Instant
+    ) async throws {
+        try Task.checkCancellation()
+        measurements.availableBeforeSpeechLoad = DeviceProbes.availableMemoryBytes()
+        let loadStart = ContinuousClock.now
+        let speaker = try await ChibiSpeaker.load(directory: directory)
+        chibiSpeaker = speaker
+        measurements.speechLoad = Self.seconds(since: loadStart)
+        measurements.availableAfterSpeechLoad = DeviceProbes.availableMemoryBytes()
+        measurements.skippedSentences = 0
+        let player = ValidationAudioPlayer(sampleRate: Double(ChibiSpeaker.sampleRate))
+        self.player = player
+
+        for await id in queue {
+            try Task.checkCancellation()
+            let text = SpeechText.clean(sentences[id].text)
+            if mode == .staged { phase = .synthesis }
+            synthesisStarted = true
+            sentences[id].state = .synthesizing
+            sampleMemory()
+            try Task.checkCancellation()
+            let start = ContinuousClock.now
+            let result = try await speaker.speak(text, voice: voice)
+            let synthesisSeconds = Self.seconds(since: start)
+            try Task.checkCancellation()
+
+            measurements.skippedSentences = (measurements.skippedSentences ?? 0) + result.skippedSentences
+            sampleMemory()
+            guard !result.samples.isEmpty else {
+                sentences[id].state = .skipped
+                continue
+            }
+            let audioSeconds = Double(result.samples.count) / Double(ChibiSpeaker.sampleRate)
+            sentences[id].audioSeconds = audioSeconds
+            sentences[id].rtf = Self.finite(synthesisSeconds / audioSeconds)
+            try Task.checkCancellation()
+            if mode == .staged { phase = .playback }
+            try await player.play(result.samples) {
+                sentences[id].state = .playing
+                if measurements.firstPlayback == nil {
+                    measurements.firstPlayback = Self.seconds(since: startedAt)
+                }
+            }
+            try Task.checkCancellation()
+            sentences[id].state = .finished
+        }
+    }
+
     private func sampleMemory(warning: Bool = false) {
         guard !stopping else { return }
         if let bytes = DeviceProbes.mlxActiveMemoryBytes() {
@@ -377,7 +465,8 @@ final class GemmaIrodoriValidationRun {
     }
 
     private func logLine() -> String {
-        var fields = ["gemma.irodori"]
+        // Numbers and codes only (ADR-026). The Irodori line keeps its earlier tag and fields.
+        var fields = [speechEngine == .chibi ? "gemma.chibi" : "gemma.irodori"]
         func add<T>(_ name: String, _ value: T?) {
             if let value { fields.append("\(name)=\(value)") }
         }
@@ -390,7 +479,11 @@ final class GemmaIrodoriValidationRun {
         add("mlx_max_bytes", measurements.mlxMax)
         add("mode", mode?.rawValue)
         add("preflight_available_bytes", preflightAvailableBytes)
-        add("required_estimate_bytes", mode?.requiredBytes)
+        add("required_estimate_bytes", mode?.requiredBytes(speech: speechEngine ?? .irodori))
+        add("speech_load_s", measurements.speechLoad)
+        add("available_before_speech_load_bytes", measurements.availableBeforeSpeechLoad)
+        add("available_after_speech_load_bytes", measurements.availableAfterSpeechLoad)
+        add("skipped_sentences", measurements.skippedSentences)
         add("stop_phase", stopResult?.phase.rawValue)
         add("stop_reason", stopResult?.reason.rawValue)
         fields += stopResult?.failure?.logFields ?? []

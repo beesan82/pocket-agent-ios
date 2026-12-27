@@ -8,12 +8,16 @@ import IrodoriTTSV5
 final class ValidationAudioPlayer {
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
-    private let format = AVAudioFormat(
-        commonFormat: .pcmFormatFloat32, sampleRate: Double(IrodoriV5Audio.sampleRate),
-        channels: 1, interleaved: false)
+    private let format: AVAudioFormat?
     private var sessionActive = false
     private var connected = false
     private var pending: (id: UUID, continuation: CheckedContinuation<Void, any Error>)?
+
+    /// Irodori's rate by default; chibi-tts plays at 24 kHz (ChibiSpeaker.sampleRate).
+    init(sampleRate: Double = Double(IrodoriV5Audio.sampleRate)) {
+        format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)
+    }
 
     func play(_ samples: [Float], started: () -> Void) async throws {
         try Task.checkCancellation()

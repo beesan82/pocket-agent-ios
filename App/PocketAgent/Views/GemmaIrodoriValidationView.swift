@@ -13,10 +13,14 @@ struct GemmaIrodoriValidationView: View {
     #if !targetEnvironment(simulator)
     @State private var run = GemmaIrodoriValidationRun.shared
     @State private var assets = IrodoriValidationAssets.shared
+    @State private var chibi = ChibiModelStore.shared
     @State private var prompt = GemmaIrodoriValidationView.presets[0].prompt
+    @State private var speechEngine = GemmaSpeechEngine.default
     @State private var voice = GemmaIrodoriValidationRun.Voice.normal
+    @State private var chibiVoice = ChibiVoice.yamato
     @State private var mode = GemmaIrodoriValidationMode.default
     @State private var confirmIrodoriDelete = false
+    @State private var confirmChibiDelete = false
 
     private static let presets = [
         (name: "朝の公園", prompt: "朝の公園の様子を日本語で5文にまとめてください。"),
@@ -37,6 +41,7 @@ struct GemmaIrodoriValidationView: View {
             Form {
                 gemmaSection
                 irodoriSection
+                chibiSection
                 runSection
                 measurementsSection
                 if !run.output.isEmpty {
@@ -58,6 +63,7 @@ struct GemmaIrodoriValidationView: View {
             .task {
                 store.refresh(gemma)
                 assets.refresh()
+                chibi.refresh()
             }
             .onChange(of: store.status(of: gemma)) { _, status in
                 if status != .downloaded { run.leave() }
@@ -77,6 +83,18 @@ struct GemmaIrodoriValidationView: View {
                 Button("キャンセル", role: .cancel) {}
             } message: {
                 Text("Irodori のモデルファイルを端末から削除します。")
+            }
+            .confirmationDialog("chibi-tts を削除しますか？", isPresented: $confirmChibiDelete, titleVisibility: .visible) {
+                Button("削除", role: .destructive) {
+                    Task {
+                        await chibi.delete {
+                            await run.releaseModelsAndWait()
+                        }
+                    }
+                }
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                Text("chibi-tts と chibi-yomi のモデルファイルを端末から削除します。")
             }
             #endif
         }
@@ -146,6 +164,28 @@ struct GemmaIrodoriValidationView: View {
         .disabled(run.active)
     }
 
+    private var chibiSection: some View {
+        Section {
+            Text("約 \(memory(ChibiModelPins.totalBytes))")
+            if chibi.busy {
+                ProgressView("処理中")
+                Button("中断", role: .destructive) { chibi.cancelDownload() }
+            } else if chibi.installedDirectory != nil {
+                Text("ダウンロード済み")
+                Button("削除", role: .destructive) { confirmChibiDelete = true }
+            } else {
+                Text("未ダウンロード")
+                Button("ダウンロード") { chibi.startDownload() }
+            }
+            if let message = chibi.message { Text(message).font(.footnote) }
+        } header: {
+            Text("chibi-tts / chibi-yomi（int4）")
+        } footer: {
+            Text("Apache-2.0。読み込む前にファイルのサイズと SHA-256 を照合します。")
+        }
+        .disabled(run.active)
+    }
+
     private var runSection: some View {
         Section {
             Menu("プロンプトのプリセット") {
@@ -157,21 +197,38 @@ struct GemmaIrodoriValidationView: View {
             TextField("プロンプト", text: $prompt, axis: .vertical)
                 .lineLimit(2...6)
                 .disabled(run.active)
-            Picker("話し方", selection: $voice) {
-                ForEach(GemmaIrodoriValidationRun.Voice.allCases) { voice in
-                    Text(voice.rawValue).tag(voice)
+            Picker("音声エンジン", selection: $speechEngine) {
+                ForEach(GemmaSpeechEngine.allCases) { engine in
+                    Text(engine.label).tag(engine)
                 }
             }
             .disabled(run.active)
+            switch speechEngine {
+            case .irodori:
+                Picker("話し方", selection: $voice) {
+                    ForEach(GemmaIrodoriValidationRun.Voice.allCases) { voice in
+                        Text(voice.rawValue).tag(voice)
+                    }
+                }
+                .disabled(run.active)
+            case .chibi:
+                Picker("声", selection: $chibiVoice) {
+                    ForEach(ChibiVoice.allCases) { voice in
+                        Text(voice.rawValue).tag(voice)
+                    }
+                }
+                .disabled(run.active)
+            }
             Picker("実行モード", selection: $mode) {
                 ForEach(GemmaIrodoriValidationMode.allCases) { mode in
                     Text(mode.label).tag(mode)
                 }
             }
             .disabled(run.active)
-            LabeledContent("選択中のモードの必要メモリ（見積もり）", value: memory(mode.requiredBytes))
+            LabeledContent("選択中のモードの必要メモリ（見積もり）",
+                           value: memory(mode.requiredBytes(speech: speechEngine)))
             Button("開始", action: start)
-                .disabled(run.active || assets.busy || assets.installedDirectory == nil ||
+                .disabled(run.active || !speechReady ||
                           store.status(of: gemma) != .downloaded ||
                           prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("停止", role: .destructive) { run.stop() }
@@ -191,8 +248,10 @@ struct GemmaIrodoriValidationView: View {
         let values = run.measurements
         return Section("測定結果") {
             LabeledContent("測定時の実行モード", value: run.mode?.label ?? "—")
+            LabeledContent("測定時の音声エンジン", value: run.speechEngine?.label ?? "—")
             LabeledContent("開始前の実測可用メモリ", value: memory(run.preflightAvailableBytes))
-            LabeledContent("測定時の必要メモリ（見積もり）", value: memory(run.mode?.requiredBytes))
+            LabeledContent("測定時の必要メモリ（見積もり）",
+                           value: memory(run.mode?.requiredBytes(speech: run.speechEngine ?? .irodori)))
             if let stop = run.stopResult {
                 LabeledContent("停止フェーズ", value: stop.phase.label)
                 LabeledContent("停止理由コード", value: stop.reason.rawValue)
@@ -220,16 +279,37 @@ struct GemmaIrodoriValidationView: View {
             LabeledContent("初回合成開始後に生成チャンクを受信",
                            value: values.receivedChunkAfterSynthesisStarted ? "あり" :
                                (values.tokens == nil || run.active ? "—" : "なし"))
+            if run.speechEngine == .chibi {
+                LabeledContent("chibi ロード時間", value: number(values.speechLoad, unit: "秒"))
+                LabeledContent("chibi ロード前の可用メモリ", value: memory(values.availableBeforeSpeechLoad))
+                LabeledContent("chibi ロード後の可用メモリ", value: memory(values.availableAfterSpeechLoad))
+                LabeledContent("読めずにスキップした文", value: values.skippedSentences.map { "\($0) 件" } ?? "—")
+            }
+        }
+    }
+
+    private var speechReady: Bool {
+        switch speechEngine {
+        case .irodori: !assets.busy && assets.installedDirectory != nil
+        case .chibi: !chibi.busy && chibi.installedDirectory != nil
         }
     }
 
     private func start() {
-        guard store.status(of: gemma) == .downloaded,
-              !assets.busy, let directory = assets.installedDirectory else { return }
+        guard store.status(of: gemma) == .downloaded else { return }
+        let speech: GemmaIrodoriValidationRun.SpeechSource
+        switch speechEngine {
+        case .irodori:
+            guard !assets.busy, let directory = assets.installedDirectory else { return }
+            speech = .irodori(directory: directory, voice: voice)
+        case .chibi:
+            guard !chibi.busy, let directory = chibi.installedDirectory else { return }
+            speech = .chibi(directory: directory, voice: chibiVoice)
+        }
         run.start(
-            prompt: prompt, voice: voice, mode: mode,
+            prompt: prompt, speech: speech, mode: mode,
             gemma: HubModelDownloader.directory(of: gemma, at: store.baseDirectory),
-            irodori: directory, runtime: runtime, log: log)
+            runtime: runtime, log: log)
     }
 
     private func number(_ value: Double?, unit: String = "") -> String {
