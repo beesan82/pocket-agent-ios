@@ -29,7 +29,6 @@ struct SettingsView: View {
     @Environment(PlamoModelStore.self) private var plamoStore
     @AppStorage(TranslationEngineChoice.storageKey) private var translationEngineRaw = TranslationEngineChoice.apple.rawValue
     @State private var pendingPlamoDownload: PendingPlamoDownload?
-    @State private var confirmPlamoDelete = false
     @State private var plamoMessage: String?
     /// Read once, when the user taps download (as in ModelDownloadFlow).
     @State private var networkProbe = NetworkCostProbe()
@@ -96,20 +95,24 @@ struct SettingsView: View {
 
             translationSection
 
-            Section("検証") {
-                NavigationLink("1往復テスト（実機検証用）") {
-                    RoundTripView(settings: settings, credentials: credentials, availability: availability)
-                }
-                NavigationLink("モデル管理（詳細）") {
+            Section {
+                NavigationLink {
                     MLXModelsView(store: mlxStore, measurementLog: measurementLog)
+                } label: {
+                    LabeledContent("モデル容量・管理", value: storageText)
                 }
+                .refreshesModelStorage()
+            } footer: {
+                Text("モデルの削除はここでできます。")
+            }
+
+            Section("検証") {
                 NavigationLink("Gemma + Irodori 同時実行検証") {
                     GemmaIrodoriValidationView(store: mlxStore, runtime: mlxRuntime, log: measurementLog)
                 }
                 NavigationLink("MLX 検証（実機ゲート）") {
                     MLXValidationView(
-                        store: mlxStore, runtime: mlxRuntime, measurementLog: measurementLog,
-                        developer: developer, tokenStore: tokenStore)
+                        measurementLog: measurementLog, developer: developer, tokenStore: tokenStore)
                 }
             }
 
@@ -121,11 +124,6 @@ struct SettingsView: View {
                     Text(eraseStatus).font(.footnote).foregroundStyle(.secondary)
                 }
             }
-
-            Section("ビルド情報") {
-                LabeledContent("AgentRunKit", value: SDKLinkCheck.agentRunKitLinked ? "リンク済み" : "未リンク")
-                LabeledContent("Claude API ホスト", value: SDKLinkCheck.anthropicHost)
-            }
         }
         .navigationTitle("設定")
         .disabled(erasing)
@@ -136,6 +134,10 @@ struct SettingsView: View {
             Button("キャンセル", role: .cancel) {}
         }
         .task { refresh() }
+    }
+
+    private var storageText: String {
+        downloadFlow.storage.usage.map { "合計 " + ModelStorage.sizeText($0.totalBytes) } ?? "計算中…"
     }
 
     private func choiceRow(_ choice: ModelChoice, title: String) -> some View {
@@ -187,7 +189,7 @@ struct SettingsView: View {
                     plamoMessage = nil
                 }
             case .downloaded:
-                Button("PLaMo モデルを削除", role: .destructive) { confirmPlamoDelete = true }
+                EmptyView()
             }
             if let plamoMessage {
                 Text(plamoMessage).font(.footnote).foregroundStyle(.secondary)
@@ -208,14 +210,6 @@ struct SettingsView: View {
             Button("キャンセル", role: .cancel) {}
         } message: { pending in
             Text(plamoConfirmationText(pending))
-        }
-        .confirmationDialog(
-            "モデルを削除しますか？", isPresented: $confirmPlamoDelete, titleVisibility: .visible
-        ) {
-            Button("削除", role: .destructive) { deletePlamoModel() }
-            Button("キャンセル", role: .cancel) {}
-        } message: {
-            Text("\(plamoStore.model.displayName) を端末から削除します。")
         }
     }
 
@@ -251,19 +245,6 @@ struct SettingsView: View {
             plamoMessage = nil
         case .busy:
             plamoMessage = "別のダウンロードが進行中です"
-        }
-    }
-
-    private func deletePlamoModel() {
-        plamoStore.delete()
-        if plamoStore.isDeletionPending {
-            plamoMessage = "ダウンロードの書き込み終了を待ってモデルを削除します。"
-        } else if case .failed = plamoStore.status {
-            plamoMessage = PlamoModelStore.deleteFailedText
-            measurementLog.append("PLaMo モデル削除失敗")
-        } else {
-            plamoMessage = nil
-            measurementLog.append("PLaMo モデル削除")
         }
     }
 

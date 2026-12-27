@@ -47,7 +47,7 @@ public enum ModelUnavailableReason: Sendable, Equatable {
         case .simulatorUnsupported:
             "シミュレータでは端末内モデルを利用できません"
         case .modelNotDownloaded:
-            "モデルが未ダウンロードです。設定のモデル管理からダウンロードしてください"
+            "モデルが未ダウンロードです。設定の「モデル容量・管理」からダウンロードしてください"
         case .modelLoading:
             "モデルを読み込み中です"
         case let .insufficientDiskSpace(requiredBytes):

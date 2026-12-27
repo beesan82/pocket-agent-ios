@@ -27,10 +27,6 @@ enum DeviceProbes {
     static func availableMemoryBytes() -> Int64 {
         Int64(os_proc_available_memory())
     }
-
-    static func megabytes(_ bytes: Int64) -> String {
-        String(format: "%.0f MB", Double(bytes) / 1_048_576)
-    }
 }
 
 /// Watches the network path so the download confirmation can warn about cellular data.

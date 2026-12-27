@@ -1,65 +1,14 @@
-import AgentRunKit
 import PocketAgentCore
 import SwiftUI
 import UIKit
 
-/// Phase 2-0 gate: measure the on-device MLX model and Japanese speech input on a real iPhone.
+/// Measurement log, transcription accuracy check and the bilingual gate, on a real iPhone.
 /// Fixed texts only; underlying errors are never shown.
 struct MLXValidationView: View {
-    let store: MLXModelStore
-    let runtime: MLXRuntime
     let measurementLog: MeasurementLog
     let developer: DeveloperSettings
     let tokenStore: any CredentialStore
 
-    /// 暫定: interim summary prompt for the gate measurement; the real prompt is decided later.
-    static let interimSystemPrompt = """
-        あなたは日記の要約アシスタントです。次の規則を守ってください。
-        ・日本語で書く。
-        ・1〜3文で要約する。
-        ・固有名詞・日時・数字を落とさない。
-        ・1行目は「見出し: 〜」の形式で、見出しは15文字以内にする。
-        ・2行目以降に本文を書く。
-        ・箇条書きは使わない。
-        """
-
-    private struct Sample: Identifiable {
-        let id: String
-        let label: String
-        let text: String
-    }
-
-    private struct SummaryResult {
-        let sampleID: String
-        let output: SummaryOutput
-        let seconds: Double
-        let tokensPerSecond: Double?
-    }
-
-    private struct MemoryReading {
-        var active: Int64?
-        var available: Int64 = 0
-    }
-
-    private static let samples = [
-        Sample(id: "short", label: "短文", text: MLXSampleTexts.short),
-        Sample(id: "medium", label: "中文", text: MLXSampleTexts.medium),
-        Sample(id: "long", label: "長文", text: MLXSampleTexts.long),
-    ]
-
-    @State private var speech = SpeechCapture()
-    @State private var memory = MemoryReading()
-    @State private var runningSampleID: String?
-    @State private var summaryTask: Task<Void, Never>?
-    @State private var summaryRun = 0
-    @State private var result: SummaryResult?
-    @State private var results: [String: SummaryResult] = [:]
-    @State private var loadBeforeMB: Int?
-    @State private var loadAfterMB: Int?
-    @State private var summaryMessage: String?
-    @State private var speechTask: Task<Void, Never>?
-    @State private var speechMessage: String?
-    @State private var speechChars: Int?
     @State private var checkSpeech = SpeechCapture()
     @State private var checkPassage: TranscriptionCheckPassage = .readingAloud
     @State private var checkTask: Task<Void, Never>?
@@ -95,75 +44,19 @@ struct MLXValidationView: View {
 
     var body: some View {
         Form {
-            snapshotSection
             logSection
-            modelSection
-            memorySection
-            summarySection
-            speechSection
             transcriptionCheckSection
             BilingualGateSection(measurementLog: measurementLog)
         }
         .navigationTitle("MLX 検証")
         .task {
-            store.refresh()
-            refreshMemory()
             hasToken = (try? tokenStore.readAPIKey())?.isEmpty == false
-            await speech.refreshAvailability()
-            measurementLog.append("音声可否: \(speech.reason?.userMessage ?? "利用可能")")
             await checkSpeech.refreshAvailability()
         }
-        .onChange(of: runtime.state) {
-            refreshMemory()
-            if runtime.state == .unloadedForMemory { measurementLog.append("メモリ警告によりモデルを解放") }
-        }
         .onDisappear {
-            summaryTask?.cancel()
-            summaryTask = nil
-            speechTask?.cancel()
-            speechTask = nil
-            Task { await speech.stop() }
             checkTask?.cancel()
             checkTask = nil
             Task { await checkSpeech.stop() }
-        }
-    }
-
-    // MARK: Snapshot
-
-    private static func megabytes(_ bytes: Int64?) -> Int? {
-        bytes.map { Int((Double($0) / 1_048_576).rounded()) }
-    }
-
-    private var snapshot: MeasurementSummary {
-        let status = store.status(of: store.selected)
-        let samples = Self.samples.map { sample -> MeasurementSummary.Sample in
-            let measured = results[sample.id]
-            return MeasurementSummary.Sample(
-                label: sample.label, chars: sample.text.count, seconds: measured?.seconds,
-                tokensPerSecond: measured?.tokensPerSecond, title: measured?.output.title)
-        }
-        return MeasurementSummary(
-            device: DeviceInfo.summary, appVersion: DeviceInfo.appVersion,
-            modelName: store.selected.displayName,
-            modelStatus: Self.statusText(status) + " / " + Self.stateText(runtime.state),
-            loadSeconds: runtime.lastLoadSeconds, memoryBeforeMB: loadBeforeMB, memoryAfterMB: loadAfterMB,
-            availableMB: Self.megabytes(memory.available), samples: samples,
-            speechStatus: speech.reason?.userMessage ?? "利用可能", speechChars: speechChars)
-    }
-
-    private var snapshotSection: some View {
-        Section {
-            ForEach(Array(snapshot.lines.enumerated()), id: \.offset) { _, line in
-                Text(line)
-                    .font(.system(.footnote, design: .monospaced))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-        } header: {
-            Text("測定サマリー（スクリーンショット用）")
-        } footer: {
-            Text("この画面をスクリーンショットし、TestFlight の『ベータ版のフィードバックを共有』で送ってください")
         }
     }
 
@@ -278,293 +171,6 @@ struct MLXValidationView: View {
         return withUnsafeBytes(of: &system.machine) { buffer in
             String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
         }
-    }
-
-    // MARK: Model
-
-    private var modelSection: some View {
-        let status = store.status(of: store.selected)
-        return Section("モデル") {
-            LabeledContent("選択中", value: store.selected.displayName)
-            LabeledContent("ダウンロード", value: Self.statusText(status))
-            LabeledContent("読み込み", value: Self.stateText(runtime.state))
-            if let seconds = runtime.lastLoadSeconds {
-                LabeledContent("読み込み時間", value: String(format: "%.1f 秒", seconds))
-            }
-            if let reason = MLXAvailability.reason(state: runtime.state, status: status) {
-                Text(reason.userMessage).font(.footnote).foregroundStyle(.secondary)
-            }
-            if case let .failed(text) = runtime.state {
-                Text(text).font(.footnote).foregroundStyle(.red)
-            }
-            HStack {
-                Button("読み込む") {
-                    let model = store.selected
-                    Task { await loadModel(model) }
-                }
-                .disabled(status != .downloaded || runtime.state == .loading || runtime.state == .loaded)
-                Button("解放", role: .destructive) {
-                    runtime.unload()
-                    measurementLog.append("モデル解放（手動）")
-                }
-                    .disabled(runtime.state == .idle)
-            }
-            .buttonStyle(.bordered)
-        }
-    }
-
-    private func loadModel(_ model: MLXModelInfo) async {
-        refreshMemory()
-        loadBeforeMB = Self.megabytes(memory.active)
-        loadAfterMB = nil
-        logMemory("読み込み前")
-        measurementLog.append("モデル読み込み開始: \(model.displayName)")
-        await runtime.load(model)
-        refreshMemory()
-        loadAfterMB = Self.megabytes(memory.active)
-        if runtime.state == .loaded {
-            let seconds = runtime.lastLoadSeconds.map { String(format: "%.1f", $0) } ?? "不明"
-            measurementLog.append("モデル読み込み完了: \(model.displayName) \(seconds) 秒")
-        } else {
-            measurementLog.append("モデル読み込み失敗: \(model.displayName)")
-        }
-        logMemory("読み込み後")
-    }
-
-    // MARK: Memory
-
-    private func logMemory(_ label: String) {
-        let active = memory.active.map(DeviceProbes.megabytes) ?? "取得不可"
-        measurementLog.append(
-            "メモリ（\(label)）: MLX active \(active) / 利用可能 \(DeviceProbes.megabytes(memory.available))")
-    }
-
-    private var memorySection: some View {
-        Section {
-            LabeledContent(
-                "MLX activeMemory",
-                value: memory.active.map(DeviceProbes.megabytes) ?? "取得不可")
-            LabeledContent("利用可能メモリ", value: DeviceProbes.megabytes(memory.available))
-            Button("更新") { refreshMemory() }
-                .buttonStyle(.bordered)
-        } header: {
-            Text("メモリ")
-        } footer: {
-            Text("読み込み前後で「更新」を押して記録してください。シミュレータでは参考値になりません。")
-        }
-    }
-
-    private func refreshMemory() {
-        memory = MemoryReading(
-            active: DeviceProbes.mlxActiveMemoryBytes(), available: DeviceProbes.availableMemoryBytes())
-    }
-
-    // MARK: Summary
-
-    private var summarySection: some View {
-        Section {
-            ForEach(Self.samples) { sample in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("\(sample.label)（\(sample.text.count)字）").font(.headline)
-                        Spacer()
-                        if runningSampleID == sample.id {
-                            Button("停止", role: .destructive) { cancelSummary() }
-                                .buttonStyle(.bordered)
-                        } else {
-                            Button("要約") { summarize(sample) }
-                                .buttonStyle(.bordered)
-                                .disabled(runtime.client == nil || runningSampleID != nil)
-                        }
-                    }
-                    Text(sample.text).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                    if runningSampleID == sample.id {
-                        ProgressView("生成中…")
-                    }
-                    if let result, result.sampleID == sample.id {
-                        resultView(result)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-            if let summaryMessage {
-                Text(summaryMessage).font(.footnote).foregroundStyle(.red)
-            }
-        } header: {
-            Text("要約テスト")
-        } footer: {
-            Text("プロンプトは暫定です。先にモデルを読み込んでください。")
-        }
-    }
-
-    @ViewBuilder
-    private func resultView(_ result: SummaryResult) -> some View {
-        let rate = result.tokensPerSecond.map { String(format: "%.1f tokens/s", $0) } ?? "tokens/s: 不明"
-        VStack(alignment: .leading, spacing: 4) {
-            if let title = result.output.title {
-                Text("見出し: \(title)").font(.subheadline.bold())
-            }
-            Text(result.output.body).textSelection(.enabled)
-            Text(String(format: "所要 %.1f 秒", result.seconds) + "・" + rate)
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private func cancelSummary() {
-        summaryTask?.cancel()
-        summaryTask = nil
-        summaryRun += 1  // a late result of the cancelled run is dropped
-        if let id = runningSampleID, let sample = Self.samples.first(where: { $0.id == id }) {
-            measurementLog.append("要約を停止: \(sample.label)")
-        }
-        runningSampleID = nil
-    }
-
-    private func summarize(_ sample: Sample) {
-        guard let client = runtime.client, runningSampleID == nil else { return }
-        summaryRun += 1
-        let run = summaryRun
-        runningSampleID = sample.id
-        summaryMessage = nil
-        result = nil
-        results[sample.id] = nil
-        let context = RequestContext(extraFields: [
-            "max_tokens": .int(512),
-            "temperature": .double(0.7),
-            "top_p": .double(0.8),
-            "repetition_penalty": .double(1.1),
-        ])
-        let messages: [ChatMessage] = [.system(Self.interimSystemPrompt), .user(sample.text)]
-        // Started from a view method, so the task runs on the main actor.
-        summaryTask = Task {
-            let start = ContinuousClock.now
-            let outcome: Result<AssistantMessage, any Error>
-            do {
-                outcome = .success(try await client.generate(
-                    messages: messages, tools: [], responseFormat: nil, requestContext: context))
-            } catch {
-                outcome = .failure(error)
-            }
-            guard run == summaryRun, !Task.isCancelled else { return }
-            let parts = (ContinuousClock.now - start).components
-            let elapsed = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
-            runningSampleID = nil
-            summaryTask = nil
-            switch outcome {
-            case let .success(message):
-                let tokens = message.tokenUsage?.output
-                let rate = tokens.flatMap { elapsed > 0 && $0 > 0 ? Double($0) / elapsed : nil }
-                let output = SummaryParser.parse(message.content)
-                result = SummaryResult(
-                    sampleID: sample.id, output: output, seconds: elapsed, tokensPerSecond: rate)
-                results[sample.id] = result
-                // Lengths only: the summary stays on screen and never enters the log (ADR-026, ADR-053).
-                measurementLog.append(MeasurementLogLines.summaryResult(
-                    label: sample.label, inputChars: sample.text.count, seconds: elapsed,
-                    outputTokens: tokens, tokensPerSecond: rate, title: output.title, body: output.body))
-            case .failure:
-                summaryMessage = "要約を生成できませんでした。モデルを読み込み直してから、もう一度お試しください。"
-                measurementLog.append("要約失敗: \(sample.label)")
-            }
-            refreshMemory()
-            logMemory("要約後・\(sample.label)")
-        }
-    }
-
-    // MARK: Speech
-
-    private var speechBusy: Bool {
-        switch speech.state {
-        case .preparing, .recording, .finishing: true
-        case .idle, .failed: false
-        }
-    }
-
-    private var speechSection: some View {
-        Section("音声") {
-            LabeledContent("可否", value: speech.reason?.userMessage ?? "利用可能")
-            if case let .failed(text) = speech.state {
-                Text(text).font(.footnote).foregroundStyle(.red)
-            }
-            if let speechMessage {
-                Text(speechMessage).font(.footnote).foregroundStyle(.red)
-            }
-            Button("権限を確認") {
-                Task {
-                    await speech.requestPermissions()
-                    await speech.refreshAvailability()
-                    measurementLog.append("音声権限確認: \(speech.reason?.userMessage ?? "利用可能")")
-                }
-            }
-            .disabled(speechBusy)
-            Button("アセットを導入") {
-                Task {
-                    let start = ContinuousClock.now
-                    measurementLog.append("音声アセット導入開始")
-                    do {
-                        try await speech.installAssets()
-                        speechMessage = nil
-                        measurementLog.append(
-                            "音声アセット導入完了: " + String(format: "%.1f", Self.seconds(ContinuousClock.now - start)) + " 秒")
-                    } catch {
-                        speechMessage = SpeechCapture.installFailedText
-                        measurementLog.append("音声アセット導入失敗")
-                    }
-                }
-            }
-            .disabled(speechBusy)
-            if speechBusy {
-                Button("停止", role: .destructive) { stopSpeechTest() }
-            } else {
-                Button("30秒テスト") { startSpeechTest() }
-            }
-            if !speech.volatileText.isEmpty {
-                Text(speech.volatileText).foregroundStyle(.secondary)
-            }
-            if !speech.finalText.isEmpty {
-                Text(speech.finalText).textSelection(.enabled)
-            }
-        }
-        .buttonStyle(.bordered)
-    }
-
-    private func startSpeechTest() {
-        speechMessage = nil
-        speechTask?.cancel()
-        speechTask = Task {
-            do {
-                try await speech.start()
-                measurementLog.append("音声30秒テスト開始")
-            } catch {
-                speechMessage = SpeechCapture.startFailedText
-                measurementLog.append("音声30秒テスト開始失敗")
-                speechTask = nil
-                return
-            }
-            // Auto-stop; cancelling the task (停止 / leaving the screen) ends the wait early.
-            try? await Task.sleep(for: .seconds(30))
-            // Cancelled: the 停止 / disappear path already stops, and a newer test may be running.
-            guard !Task.isCancelled else { return }
-            await speech.stop()
-            speechTask = nil
-            logSpeechResult()
-        }
-    }
-
-    private func stopSpeechTest() {
-        speechTask?.cancel()
-        speechTask = nil
-        Task {
-            await speech.stop()
-            logSpeechResult()
-        }
-    }
-
-    private func logSpeechResult() {
-        speechChars = speech.finalText.count
-        // Counts only (ADR-026, ADR-053): the recognized text stays on screen and never enters the log.
-        measurementLog.append(MeasurementLogLines.speechTestResult(
-            finalText: speech.finalText, termCorrectionCount: speech.termCorrectionCount))
     }
 
     // MARK: Transcription check
@@ -839,32 +445,6 @@ struct MLXValidationView: View {
             }
             eRunningPassage = nil
             eTask = nil
-        }
-    }
-
-    private static func seconds(_ duration: Duration) -> Double {
-        let parts = duration.components
-        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
-    }
-
-    // MARK: Text
-
-    private static func statusText(_ status: MLXModelStore.Status) -> String {
-        switch status {
-        case .notDownloaded: "未ダウンロード"
-        case let .downloading(fraction): "ダウンロード中 \(Int(fraction * 100))%"
-        case .downloaded: "ダウンロード済み"
-        case let .interrupted(text), let .failed(text): text
-        }
-    }
-
-    private static func stateText(_ state: MLXRuntime.State) -> String {
-        switch state {
-        case .idle: "未読み込み"
-        case .loading: "読み込み中…"
-        case .loaded: "読み込み済み"
-        case .unloadedForMemory: "メモリ不足で解放"
-        case .failed: "読み込み失敗"
         }
     }
 }
