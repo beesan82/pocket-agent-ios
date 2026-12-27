@@ -16,6 +16,8 @@ final class ModelDownloadFlow {
     let store: MLXModelStore
     let measurementLog: MeasurementLog
     let runtime: MLXRuntime
+    /// Disk usage of every downloaded model, shown in Settings and on the storage screen (ADR-065).
+    let storage: ModelStorageMonitor
 
     var pendingDownload: PendingDownload?
     var pendingDelete: MLXModelInfo?
@@ -28,6 +30,7 @@ final class ModelDownloadFlow {
         self.store = store
         self.measurementLog = measurementLog
         self.runtime = runtime
+        storage = ModelStorageMonitor(base: store.baseDirectory)
     }
 
     func prepareDownload(_ model: MLXModelInfo) {
@@ -58,6 +61,16 @@ final class ModelDownloadFlow {
         store.cancelDownload()
         measurementLog.append("モデルダウンロード中断: \(model.displayName)" + elapsedText(model))
         downloadStarts[model.id] = nil
+        refreshStorageAfterWriting()
+    }
+
+    /// The status does not change when a cancelled download stops writing, or when a partial
+    /// download is deleted, so the usage is read again here.
+    private func refreshStorageAfterWriting() {
+        Task {
+            await store.waitForDownload()
+            await storage.refresh()
+        }
     }
 
     func confirmDelete(_ model: MLXModelInfo) {
@@ -73,6 +86,7 @@ final class ModelDownloadFlow {
             message = nil
             measurementLog.append("モデル削除: \(model.displayName)")
         }
+        refreshStorageAfterWriting()
     }
 
     func confirmationText(_ pending: PendingDownload) -> String {
@@ -146,6 +160,7 @@ struct ModelStatusView: View {
 }
 
 /// Compact row for Settings: tap selects a downloaded model, or opens the download confirmation.
+/// Deleting is only on the storage screen (ADR-065).
 struct DownloadModelRow: View {
     let model: MLXModelInfo
     let flow: ModelDownloadFlow
@@ -190,11 +205,6 @@ struct DownloadModelRow: View {
             if isDownloading {
                 Button("中断", role: .destructive) { flow.cancel(model) }
                     .buttonStyle(.bordered)
-            }
-        }
-        .swipeActions(edge: .trailing) {
-            if status == .downloaded {
-                Button("削除", role: .destructive) { flow.pendingDelete = model }
             }
         }
     }

@@ -125,7 +125,7 @@ struct JournalModelStatusView: View {
                 switch reason {
                 case .modelNotDownloaded:
                     if linksToModelManagement {
-                        NavigationLink("モデル管理") {
+                        NavigationLink("モデル容量・管理") {
                             MLXModelsView(store: store, measurementLog: measurementLog)
                         }
                     } else {
