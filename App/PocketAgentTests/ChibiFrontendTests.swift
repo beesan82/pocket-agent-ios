@@ -73,7 +73,7 @@ struct ChibiFrontendTests {
         #expect(input.symbols == ["<bos>", "h", "i", "s", "U", "<sp>", "k", "u", "s", "U", "?", "<eos>"])
         #expect(input.stress == [0, 2, 2, 1, 1, 0, 1, 1, 2, 2, 0, 0])
 
-        let lone = try #require(try frontend.fromLayer1(["<bos>", "s", "u", "<eos>"], pitch: [0, 1, 0], pitchLevels: 4))
+        let lone = try #require(try frontend.fromLayer1(["<bos>", "s", "u", "<eos>"], pitch: [0, 1, 1, 0], pitchLevels: 4))
         #expect(lone.symbols == ["<bos>", "s", "U", "<eos>"])
 
         let geminate = ["<bos>", "ts", "u", "k", "u", "cl", "t", "a", "!", "<eos>"]
@@ -163,6 +163,16 @@ struct ChibiFrontendTests {
         }
         #expect(read == ["ガギ"])
         #expect(try vowelCounts(" ｶﾞｷﾞ ") == [2])
+    }
+
+    /// String equality is canonical equivalence, so only the scalars tell ガ from カ + U+3099.
+    @Test func readsComposedScalarsAsJSNormalizeNFKC() throws {
+        var scalars: [[Unicode.Scalar]] = []
+        _ = try frontend.utterances(of: " ｶﾞｷﾞ\u{3000}", maxTokens: 20, pitchLevels: 4) {
+            scalars.append(Array($0.unicodeScalars))
+            return Self.fakeRead($0)
+        }
+        #expect(scalars == [["\u{30AC}", "\u{30AE}"]])
     }
 
     @Test func limitsThePeakOfTheWholeClip() {

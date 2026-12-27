@@ -212,7 +212,7 @@ final class GemmaIrodoriValidationRun {
         case .cancelled: status = "停止"
         case .executionFailed:
             if let stop = stopResult, let failure = stop.failure {
-                status = stop.phase.failureStatus(failure)
+                status = stop.phase.failureStatus(failure, speech: speech.engine)
             } else {
                 status = "実行に失敗しました"
             }

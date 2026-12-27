@@ -235,7 +235,8 @@ struct GemmaIrodoriValidationView: View {
                 .disabled(!run.active || run.stopping)
             Text(run.status).font(.subheadline)
             if !run.active, let stop = run.stopResult, stop.failure != nil {
-                Text(stop.phase.nextStep).font(.footnote)
+                // The engine of the finished run, not the one now selected in the picker.
+                Text(stop.phase.nextStep(speech: run.speechEngine ?? .irodori)).font(.footnote)
             }
         } header: {
             Text("実行")
@@ -253,7 +254,7 @@ struct GemmaIrodoriValidationView: View {
             LabeledContent("測定時の必要メモリ（見積もり）",
                            value: memory(run.mode?.requiredBytes(speech: run.speechEngine ?? .irodori)))
             if let stop = run.stopResult {
-                LabeledContent("停止フェーズ", value: stop.phase.label)
+                LabeledContent("停止フェーズ", value: stop.phase.label(speech: run.speechEngine ?? .irodori))
                 LabeledContent("停止理由コード", value: stop.reason.rawValue)
                 if let failure = stop.failure {
                     LabeledContent("エラー", value: failure.screenText)

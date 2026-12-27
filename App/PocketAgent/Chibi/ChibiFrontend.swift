@@ -196,9 +196,11 @@ struct ChibiFrontend: Sendable {
         }
     }
 
-    /// `sentence.normalize("NFKC").trim()`.
+    /// `sentence.normalize("NFKC").trim()`. Foundation's compatibility mapping can leave half-width
+    /// kana with a voiced mark decomposed (ｶﾞ → カ + U+3099), so the canonical composition follows it.
     static func prepared(_ sentence: String) -> String {
-        string(trimmed(Array(sentence.precomposedStringWithCompatibilityMapping.unicodeScalars)))
+        let normalized = sentence.precomposedStringWithCompatibilityMapping.precomposedStringWithCanonicalMapping
+        return string(trimmed(Array(normalized.unicodeScalars)))
     }
 
     /// tts.mjs `checked`: a layer 1 not of the layout would be spoken as other sounds than the text's.
