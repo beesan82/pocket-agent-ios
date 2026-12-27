@@ -27,6 +27,8 @@ final class GemmaIrodoriValidationRun {
     enum SentenceState: String {
         case queued = "合成待ち"
         case synthesizing = "合成中"
+        /// Synthesized ahead while the previous sentence is still playing.
+        case ready = "再生待ち"
         case playing = "再生中"
         case finished = "完了"
         case interrupted = "中断"
@@ -43,6 +45,12 @@ final class GemmaIrodoriValidationRun {
     struct Measurements {
         var load: Double?
         var firstToken: Double?
+        /// Seconds from the same origin as `firstToken` and `firstPlayback`.
+        var generationDone: Double?
+        var speakStart: Double?
+        /// SDK metrics of the first synthesized segment, in seconds.
+        var firstLoad: Double?
+        var firstSynthesis: Double?
         var firstPlayback: Double?
         var tokensPerSecond: Double?
         var tokens: Int?
@@ -275,7 +283,7 @@ final class GemmaIrodoriValidationRun {
         defer { queue.finish() }
         try Task.checkCancellation()
         let input = try await model.prepare(input: UserInput(chat: [
-            .system("読み上げ用に、日本語の短い文で答えてください。文末には句点を付け、Markdown は使わないでください。"),
+            .system("読み上げ用に、日本語の短い文で答えてください。最初の一文は短くしてください。文末には句点を付け、Markdown は使わないでください。"),
             .user(prompt),
         ]))
         try Task.checkCancellation()
@@ -311,57 +319,90 @@ final class GemmaIrodoriValidationRun {
             generationTask.cancel()
         }
         try Task.checkCancellation()
+        measurements.generationDone = Self.seconds(since: startedAt)
         if let sentence = splitter.flush() { enqueue(sentence, in: queue) }
     }
 
     private func enqueue(_ text: String, in queue: AsyncStream<Int>.Continuation) {
         guard !SpeechText.clean(text).isEmpty else { return }
-        let id = sentences.count
-        sentences.append(Sentence(id: id, text: text))
-        queue.yield(id)
+        // Only the first sentence is split: it decides how long the user waits for the first sound.
+        let segments = sentences.isEmpty ? SentenceStreamSplitter.splitLead(text) : [text]
+        for segment in segments {
+            let id = sentences.count
+            sentences.append(Sentence(id: id, text: segment))
+            queue.yield(id)
+        }
     }
 
     private func speak(
         _ queue: AsyncStream<Int>, voice: Voice, directory: URL, startedAt: ContinuousClock.Instant
     ) async throws {
         try Task.checkCancellation()
+        measurements.speakStart = Self.seconds(since: startedAt)
         let engine = IrodoriV5Engine(modelDirectory: directory)
         synthesisEngine = engine
         let player = ValidationAudioPlayer()
         self.player = player
 
-        for await id in queue {
-            try Task.checkCancellation()
-            let text = SpeechText.clean(sentences[id].text)
-            let request = IrodoriV5Request(
-                text: voice == .whisper ? "<whisper>\(text)</whisper>" : text,
-                style: voice == .calm ? "落ち着いた穏やかな話し方" : "",
-                seed: 42, referenceURL: nil)
-            if mode == .staged { phase = .synthesis }
-            synthesisStarted = true
-            sentences[id].state = .synthesizing
-            sampleMemory()
-            try Task.checkCancellation()
-            let result = try await engine.synthesize(request)
-            try Task.checkCancellation()
-
-            sentences[id].rtf = Self.finite(result.metrics.rtf)
-            sentences[id].audioSeconds = Self.finite(result.metrics.audioSeconds)
-            if let peak = result.metrics.memory.peakBytes {
-                measurements.processPeak = max(measurements.processPeak ?? peak, peak)
-            }
-            sampleMemory()
-            try Task.checkCancellation()
-            if mode == .staged { phase = .playback }
-            try await player.play(result.samples) {
-                sentences[id].state = .playing
-                if measurements.firstPlayback == nil {
-                    measurements.firstPlayback = Self.seconds(since: startedAt)
+        // The group holds at most one child, the current playback, so synthesis stays serial and runs
+        // one segment ahead. Playback errors surface only at `next()` or `waitForAll()`, where `phase`
+        // is already `.playback`. Stopping or a failed synthesis cancels the child and its audio.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for await id in queue {
+                try Task.checkCancellation()
+                let samples = try await synthesize(id, voice: voice, engine: engine)
+                if mode == .staged { phase = .playback }
+                sentences[id].state = .ready
+                _ = try await group.next()
+                try Task.checkCancellation()
+                group.addTask {
+                    try await self.play(samples, id: id, player: player, startedAt: startedAt)
                 }
             }
-            try Task.checkCancellation()
-            sentences[id].state = .finished
+            try await group.waitForAll()
         }
+        try Task.checkCancellation()
+    }
+
+    private func synthesize(_ id: Int, voice: Voice, engine: IrodoriV5Engine) async throws -> [Float] {
+        let text = SpeechText.clean(sentences[id].text)
+        let request = IrodoriV5Request(
+            text: voice == .whisper ? "<whisper>\(text)</whisper>" : text,
+            style: voice == .calm ? "落ち着いた穏やかな話し方" : "",
+            seed: 42, referenceURL: nil)
+        if mode == .staged { phase = .synthesis }
+        synthesisStarted = true
+        sentences[id].state = .synthesizing
+        sampleMemory()
+        try Task.checkCancellation()
+        let result = try await engine.synthesize(request)
+        try Task.checkCancellation()
+
+        if id == 0 {
+            measurements.firstLoad = Self.finite(result.metrics.loadMS).map { $0 / 1000 }
+            measurements.firstSynthesis = Self.finite(result.metrics.synthesisMS).map { $0 / 1000 }
+        }
+        sentences[id].rtf = Self.finite(result.metrics.rtf)
+        sentences[id].audioSeconds = Self.finite(result.metrics.audioSeconds)
+        if let peak = result.metrics.memory.peakBytes {
+            measurements.processPeak = max(measurements.processPeak ?? peak, peak)
+        }
+        sampleMemory()
+        try Task.checkCancellation()
+        return result.samples
+    }
+
+    private func play(
+        _ samples: [Float], id: Int, player: ValidationAudioPlayer, startedAt: ContinuousClock.Instant
+    ) async throws {
+        try await player.play(samples) {
+            sentences[id].state = .playing
+            if measurements.firstPlayback == nil {
+                measurements.firstPlayback = Self.seconds(since: startedAt)
+            }
+        }
+        try Task.checkCancellation()
+        sentences[id].state = .finished
     }
 
     private func sampleMemory(warning: Bool = false) {
@@ -383,6 +424,10 @@ final class GemmaIrodoriValidationRun {
         }
         add("load_s", measurements.load)
         add("first_chunk_s", measurements.firstToken)
+        add("generation_done_s", measurements.generationDone)
+        add("speak_start_s", measurements.speakStart)
+        add("first_load_s", measurements.firstLoad)
+        add("first_synthesis_s", measurements.firstSynthesis)
         add("first_playback_s", measurements.firstPlayback)
         add("tok_s", measurements.tokensPerSecond)
         add("generation_tokens", measurements.tokens)
