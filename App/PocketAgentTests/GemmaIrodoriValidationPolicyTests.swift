@@ -2,8 +2,31 @@ import Testing
 @testable import PocketAgent
 
 struct GemmaIrodoriValidationPolicyTests {
-    @Test func defaultsToStagedExecution() {
-        #expect(GemmaIrodoriValidationMode.default == .staged)
+    @Test func chibiIsTheDefaultAndIrodoriStaysSelectable() {
+        #expect(GemmaSpeechEngine.default == .chibi)
+        #expect(GemmaSpeechEngine.allCases.contains(.irodori))
+    }
+
+    /// Only Irodori needs Gemma's memory back before it speaks (ADR-066).
+    @Test func chibiSpeaksDuringGenerationAndIrodoriAfterIt() {
+        #expect(GemmaIrodoriValidationMode.default(speech: .chibi) == .concurrent)
+        #expect(GemmaIrodoriValidationMode.default(speech: .chibi).steps == [.loadGemma, .generateAndSpeak])
+        #expect(GemmaIrodoriValidationMode.default(speech: .irodori) == .staged)
+    }
+
+    @Test func chibiAddsItsEstimateToGemmaWhenBothStayLoaded() {
+        let gemma = MLXModelRegistry.gemma4E2B.approxBytes
+        let margin: Int64 = 512 * 1_048_576
+        let concurrent = GemmaIrodoriValidationMode.concurrent.requiredBytes(speech: .chibi)
+        #expect(concurrent == gemma + GemmaSpeechEngine.chibiEstimateBytes + margin)
+        // Far below what holding Irodori beside Gemma would take.
+        #expect(concurrent < GemmaIrodoriValidationMode.concurrent.requiredBytes(speech: .irodori))
+
+        var accepted = GemmaIrodoriMemoryPolicy()
+        #expect(accepted.preflight(mode: .concurrent, speech: .chibi, availableBytes: concurrent) == .proceed)
+        var rejected = GemmaIrodoriMemoryPolicy()
+        #expect(rejected.preflight(mode: .concurrent, speech: .chibi, availableBytes: concurrent - 1)
+            == .stop(.preflightInsufficient))
     }
 
     @Test func releasesGemmaBeforeStartingIrodoriInStagedMode() {
@@ -17,12 +40,13 @@ struct GemmaIrodoriValidationPolicyTests {
         let irodori: Int64 = 1_567_663_063 // 1.46 GiB rounded to bytes
         let margin: Int64 = 512 * 1_048_576
         let estimate = (mode == .staged ? max(gemma, irodori) : gemma + irodori) + margin
-        #expect(mode.requiredBytes == estimate)
+        #expect(mode.requiredBytes(speech: .irodori) == estimate)
 
         var accepted = GemmaIrodoriMemoryPolicy()
-        #expect(accepted.preflight(mode: mode, availableBytes: estimate) == .proceed)
+        #expect(accepted.preflight(mode: mode, speech: .irodori, availableBytes: estimate) == .proceed)
         var rejected = GemmaIrodoriMemoryPolicy()
-        #expect(rejected.preflight(mode: mode, availableBytes: estimate - 1) == .stop(.preflightInsufficient))
+        #expect(rejected.preflight(mode: mode, speech: .irodori, availableBytes: estimate - 1)
+            == .stop(.preflightInsufficient))
         #expect(rejected.minimumAvailableBytes == estimate - 1)
     }
 
@@ -68,14 +92,16 @@ struct GemmaIrodoriValidationPolicyTests {
     @Test func retainsFirstWarningDuringPreparation() {
         var policy = GemmaIrodoriMemoryPolicy()
         #expect(policy.observe(availableBytes: 0, warning: true) == .clearCache)
-        let estimate = GemmaIrodoriValidationMode.staged.requiredBytes
-        #expect(policy.preflight(mode: .staged, availableBytes: estimate) == .proceed)
+        let estimate = GemmaIrodoriValidationMode.staged.requiredBytes(speech: .irodori)
+        #expect(policy.preflight(mode: .staged, speech: .irodori, availableBytes: estimate) == .proceed)
         #expect(policy.observe(availableBytes: estimate, warning: true) == .stop(.repeatedWarning))
     }
 
     private func startedPolicy() -> GemmaIrodoriMemoryPolicy {
         var policy = GemmaIrodoriMemoryPolicy()
-        _ = policy.preflight(mode: .staged, availableBytes: GemmaIrodoriValidationMode.staged.requiredBytes)
+        _ = policy.preflight(
+            mode: .staged, speech: .irodori,
+            availableBytes: GemmaIrodoriValidationMode.staged.requiredBytes(speech: .irodori))
         return policy
     }
 }

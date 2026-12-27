@@ -10,6 +10,7 @@ struct MLXModelsView: View {
     /// Models outside `ModelDownloadFlow`, whose delete confirmation is presented here.
     private enum DeleteTarget {
         case plamo
+        case chibi
         case irodori
         case big
         case unknown(ModelStorage.Unknown)
@@ -21,6 +22,8 @@ struct MLXModelsView: View {
     @State private var bigStore: BigModelStore?
     @State private var pendingDelete: DeleteTarget?
     @State private var message: String?
+    @State private var cleanup: ModelCleanup.Report?
+    @State private var chibi = ChibiModelStore.shared
     #if !targetEnvironment(simulator)
     @State private var irodori = IrodoriValidationAssets.shared
     @State private var validation = GemmaIrodoriValidationRun.shared
@@ -28,7 +31,7 @@ struct MLXModelsView: View {
 
     private var usage: ModelStorage.Usage? { flow.storage.usage }
 
-    /// The validation run still holds Gemma and Irodori until it has ended.
+    /// The validation run still holds Gemma and the speech model until it has ended.
     private var validationActive: Bool {
         #if targetEnvironment(simulator)
         return false
@@ -51,6 +54,7 @@ struct MLXModelsView: View {
                     mlxRow(model)
                 }
                 plamoRow
+                chibiRow
                 irodoriRow
                 bigRow
             }
@@ -67,6 +71,7 @@ struct MLXModelsView: View {
                     Text("その他")
                 }
             }
+            cleanupSection
         }
         .navigationTitle("モデル容量・管理")
         .navigationBarTitleDisplayMode(.inline)
@@ -77,6 +82,8 @@ struct MLXModelsView: View {
             for model in MLXModelRegistry.all { store.refresh(model) }
             plamoStore.refresh()
             bigStore = BigModelStore()
+            chibi.refresh()
+            cleanup = ModelCleanup.lastReport()
             #if !targetEnvironment(simulator)
             irodori.refresh()
             #endif
@@ -193,6 +200,56 @@ struct MLXModelsView: View {
         Text(text).font(.caption).foregroundStyle(.secondary)
     }
 
+    private var chibiRow: some View {
+        let installed = chibi.installedDirectory != nil
+        let bytes = usage?.chibiBytes
+        let hasFiles = (bytes ?? 0) > 0
+        return row("chibi-tts", bytes: bytes) {
+            VStack(alignment: .leading, spacing: 2) {
+                if chibi.busy {
+                    ProgressView("処理中")
+                } else if installed {
+                    Text("ダウンロード済み").font(.subheadline)
+                } else if hasFiles {
+                    partialText
+                } else {
+                    Text("未ダウンロード").font(.subheadline)
+                }
+                if !installed { sourceText("「Gemma + Irodori 同時実行検証」でダウンロードできます") }
+                if let text = chibi.message { sourceText(text) }
+            }
+        } actions: {
+            if !chibi.busy, installed || hasFiles {
+                deleteButton(.chibi).disabled(validationActive)
+            }
+        }
+    }
+
+    /// The trace of the one-time cleanup (ADR-066). Hidden when it had nothing to do.
+    @ViewBuilder
+    private var cleanupSection: some View {
+        if let cleanup, !(cleanup.removed.isEmpty && cleanup.failed.isEmpty) {
+            Section {
+                LabeledContent("空いた容量", value: ModelStorage.sizeText(cleanup.freedBytes))
+                cleanupRows(cleanup.removed, result: "削除")
+                cleanupRows(cleanup.failed, result: "削除できず")
+                cleanupRows(cleanup.kept, result: "残した")
+            } header: {
+                Text("使っていないモデルの自動削除")
+            } footer: {
+                Text("\(cleanup.at.formatted(date: .abbreviated, time: .shortened)) に1回だけ実行しました。以後は自動で削除しません。削除したモデルは、もう一度ダウンロードすれば使えます。")
+            }
+        }
+    }
+
+    private func cleanupRows(_ items: [ModelCleanup.Report.Item], result: String) -> some View {
+        // Several leftovers may share the id "other", so the position identifies a row.
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            LabeledContent(
+                ModelCleanup.displayName(ofID: item.id), value: "\(result) \(ModelStorage.sizeText(item.bytes))")
+        }
+    }
+
     @ViewBuilder
     private var irodoriRow: some View {
         #if targetEnvironment(simulator)
@@ -247,6 +304,7 @@ struct MLXModelsView: View {
     private func name(of target: DeleteTarget) -> String {
         switch target {
         case .plamo: plamoStore.model.displayName
+        case .chibi: "chibi-tts"
         case .irodori: "Irodori TTS v5 INT8"
         case .big: BigModel.phoneSmall.displayName
         case let .unknown(item): item.name
@@ -269,6 +327,14 @@ struct MLXModelsView: View {
             } else {
                 finish("PLaMo モデル", deleted: true)
             }
+        case .chibi:
+            await chibi.delete {
+                #if !targetEnvironment(simulator)
+                await validation.releaseModelsAndWait()
+                #endif
+            }
+            // A failure is explained by the row itself (`chibi.message`).
+            measurementLog.append(chibi.message == nil ? "chibi モデル削除" : "chibi モデル削除失敗")
         case .irodori:
             await deleteIrodori()
         case .big:
@@ -312,6 +378,7 @@ private struct ModelStorageRefresh: ViewModifier {
             if case .downloading = status { true } else { false }
         }
         if case .downloading = plamoStore.status { flags.append(true) } else { flags.append(false) }
+        flags.append(ChibiModelStore.shared.busy)
         #if !targetEnvironment(simulator)
         flags.append(IrodoriValidationAssets.shared.busy)
         #endif

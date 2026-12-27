@@ -31,6 +31,8 @@ enum ModelStorage {
         func bytes(ofRepo id: String) -> Int64 {
             knownBytes[ModelStorage.path(ofRepo: id)] ?? 0
         }
+
+        var chibiBytes: Int64 { knownBytes[ModelStorage.chibiPath] ?? 0 }
     }
 
     /// The path is not an unknown directory strictly below the base directory.
@@ -44,8 +46,11 @@ enum ModelStorage {
     /// Every download source of the app.
     static var knownPaths: Set<String> {
         let repos = MLXModelRegistry.all.map(\.id) + [PlamoModel.translate08B.repoID, BigModel.phoneSmall.repoID]
-        return Set(repos.map(path(ofRepo:)))
+        return Set(repos.map(path(ofRepo:))).union([chibiPath])
     }
+
+    /// chibi-tts and chibi-yomi share one directory beside `models` (`ChibiModelStore`).
+    static let chibiPath = "chibi"
 
     /// Same layout as `HubModelDownloader.directory(ofRepo:at:)`.
     static func path(ofRepo id: String) -> String { "models/" + id }

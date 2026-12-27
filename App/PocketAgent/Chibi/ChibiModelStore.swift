@@ -85,7 +85,7 @@ final class ChibiModelStore {
     static let deleteFailedText = "chibi のモデルファイルを削除できませんでした。"
 
     nonisolated static var defaultDirectory: URL {
-        MLXModelStore.baseDirectory.appending(path: "chibi", directoryHint: .isDirectory)
+        MLXModelStore.baseDirectory.appending(path: ModelStorage.chibiPath, directoryHint: .isDirectory)
     }
 
     let directory: URL
