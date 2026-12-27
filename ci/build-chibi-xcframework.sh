@@ -106,7 +106,9 @@ try:
         if library["LibraryPath"] != "libchibi.a" or library["HeadersPath"] != "Headers":
             raise ValueError("unexpected slice paths")
         directory = root / identifier
-        for path in ("libchibi.a", "Headers/chibi_c.h", "Headers/module.modulemap"):
+        if (directory / "Headers" / "module.modulemap").exists():
+            raise ValueError(f"module.modulemap at the {variant} Headers root")
+        for path in ("libchibi.a", "Headers/chibi/chibi_c.h", "Headers/chibi/module.modulemap"):
             if not (directory / path).is_file():
                 raise ValueError(f"missing {variant} {path}")
         slices[variant] = identifier
@@ -323,7 +325,12 @@ build_slice() {
 
 # Stage beside the final framework so publication uses same-filesystem renames.
 STAGE="$(mktemp -d "$VENDOR/.chibi-stage.XXXXXX")"
-HEADERS="$SRC/crates/chibi-ffi/include"
+# Xcode copies the headers of static-library XCFrameworks into one shared include/ directory.
+# dmeng.xcframework already puts its module.modulemap at the Headers root, so chibi's goes one
+# level down (Headers/chibi/), where `import chibi` still finds it.
+HEADERS="$WORK/headers"
+mkdir -p "$HEADERS/chibi"
+cp "$SRC/crates/chibi-ffi/include/chibi_c.h" "$SRC/crates/chibi-ffi/include/module.modulemap" "$HEADERS/chibi/"
 xcodebuild -create-xcframework \
   -library "$CARGO_TARGET_DIR/$DEVICE_TARGET/release/libchibi.a" -headers "$HEADERS" \
   -library "$CARGO_TARGET_DIR/$SIM_TARGET/release/libchibi.a" -headers "$HEADERS" \
