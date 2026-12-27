@@ -78,6 +78,7 @@ struct PocketAgentApp: App {
                     .onChange(of: downloadFlow.statusSnapshot) { old, new in
                         downloadFlow.logDownloadTransitions(from: old, to: new)
                     }
+                    .task { await cleanUpModelsOnce() }
             } else {
                 // Fixed text: the underlying error is never shown.
                 ContentUnavailableView(
@@ -86,5 +87,15 @@ struct PocketAgentApp: App {
                     description: Text("アプリを再起動してください。解決しない場合は再インストールが必要です。"))
             }
         }
+    }
+
+    /// Removes the trial models that are no longer in use, once per install (ADR-066). Not in `init`:
+    /// the system may launch the app before the first unlock, when the saved selections cannot be read.
+    /// The deletion itself does not suspend, so no download or load can start in the middle of it.
+    private func cleanUpModelsOnce() async {
+        guard ModelCleanup.runOnce(log: measurementLog) != nil else { return }
+        mlxStore.refresh()
+        plamoStore.refresh()
+        await downloadFlow.storage.refresh()
     }
 }

@@ -2,7 +2,15 @@ enum GemmaIrodoriValidationMode: String, CaseIterable, Identifiable, Sendable {
     case staged
     case concurrent
 
-    static let `default`: Self = .staged
+    /// Staged execution exists for the memory Irodori needs. chibi-tts is small enough to stay loaded
+    /// beside Gemma, so it speaks while the text is still being generated (ADR-066).
+    static func `default`(speech: GemmaSpeechEngine) -> Self {
+        switch speech {
+        case .irodori: .staged
+        case .chibi: .concurrent
+        }
+    }
+
     static let irodoriEstimateBytes: Int64 = 1_567_663_063 // Approx. 1.46 GiB
     private static let safetyMarginBytes: Int64 = 512 * 1_048_576
 
@@ -13,11 +21,6 @@ enum GemmaIrodoriValidationMode: String, CaseIterable, Identifiable, Sendable {
         case .staged: "段階実行"
         case .concurrent: "同時常駐"
         }
-    }
-
-    /// With Irodori, the default speech engine.
-    var requiredBytes: Int64 {
-        requiredBytes(speech: .irodori)
     }
 
     func requiredBytes(speech: GemmaSpeechEngine) -> Int64 {
@@ -39,16 +42,16 @@ enum GemmaIrodoriValidationMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// The speech engine of the validation run. Irodori stays the default until chibi-tts is
-/// measured better on a device (ADR-058).
+/// The speech engine of the validation run. chibi-tts is the default since its device check;
+/// Irodori stays selectable (ADR-066).
 enum GemmaSpeechEngine: String, CaseIterable, Identifiable, Sendable {
     case irodori
     case chibi
 
-    static let `default`: Self = .irodori
-    /// Models of about 10 MB and about 21 MB in use in the spike (docs/chibi-tts-spike-2026-12-20.md),
-    /// rounded up. An initial value until the device measurement.
-    /// 仮値：実機で測ったら、その結果に合わせて見直す。
+    static let `default`: Self = .chibi
+    /// What chibi-tts adds on top of Gemma while both stay loaded (ADR-066). Models of about 10 MB and
+    /// about 21 MB in use in the spike (docs/chibi-tts-spike-2026-12-20.md), rounded up.
+    /// 仮値：同時常駐での増分は実機で未測定。測ったら、その結果に合わせて見直す。
     static let chibiEstimateBytes: Int64 = 64 * 1_048_576
 
     var id: Self { self }
@@ -105,7 +108,7 @@ struct GemmaIrodoriMemoryPolicy {
     private(set) var minimumAvailableBytes: Int64?
 
     mutating func preflight(
-        mode: GemmaIrodoriValidationMode, speech: GemmaSpeechEngine = .irodori, availableBytes: Int64
+        mode: GemmaIrodoriValidationMode, speech: GemmaSpeechEngine, availableBytes: Int64
     ) -> Action {
         if case .stopped(let reason) = state { return .stop(reason) }
         record(availableBytes)

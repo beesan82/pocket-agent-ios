@@ -18,7 +18,7 @@ struct GemmaIrodoriValidationView: View {
     @State private var speechEngine = GemmaSpeechEngine.default
     @State private var voice = GemmaIrodoriValidationRun.Voice.normal
     @State private var chibiVoice = ChibiVoice.yamato
-    @State private var mode = GemmaIrodoriValidationMode.default
+    @State private var mode = GemmaIrodoriValidationMode.default(speech: .default)
     @State private var confirmIrodoriDelete = false
     @State private var confirmChibiDelete = false
 
@@ -40,8 +40,8 @@ struct GemmaIrodoriValidationView: View {
             #else
             Form {
                 gemmaSection
-                irodoriSection
                 chibiSection
+                irodoriSection
                 runSection
                 measurementsSection
                 if !run.output.isEmpty {
@@ -203,6 +203,7 @@ struct GemmaIrodoriValidationView: View {
                 }
             }
             .disabled(run.active)
+            .onChange(of: speechEngine) { _, engine in mode = .default(speech: engine) }
             switch speechEngine {
             case .irodori:
                 Picker("話し方", selection: $voice) {
@@ -241,7 +242,7 @@ struct GemmaIrodoriValidationView: View {
         } header: {
             Text("実行")
         } footer: {
-            Text("開始時に、本線で読み込み済みの MLX モデルを解放します。")
+            Text("chibi-tts は生成中に最初の文から読み上げます（同時常駐）。Irodori は生成が終わってから読み上げます（段階実行）。開始時に、本線で読み込み済みの MLX モデルを解放します。")
         }
     }
 
@@ -271,8 +272,11 @@ struct GemmaIrodoriValidationView: View {
             LabeledContent("初回トークン出力まで", value: number(values.firstToken, unit: "秒"))
             LabeledContent("生成速度", value: number(values.tokensPerSecond, unit: "tok/s"))
             LabeledContent("生成トークン数", value: values.tokens.map { String($0) } ?? "—")
+            LabeledContent("最初の文の確定まで", value: number(values.firstSegment, unit: "秒"))
             LabeledContent("生成完了まで", value: number(values.generationDone, unit: "秒"))
-            LabeledContent("Irodori 初回ロード", value: number(values.firstLoad, unit: "秒"))
+            if run.speechEngine != .chibi {
+                LabeledContent("Irodori 初回ロード", value: number(values.firstLoad, unit: "秒"))
+            }
             LabeledContent("最初の文の合成", value: number(values.firstSynthesis, unit: "秒"))
             LabeledContent("最初の再生開始まで", value: number(values.firstPlayback, unit: "秒"))
             LabeledContent("合成中のプロセス全体ピーク RAM", value: memory(values.processPeak))

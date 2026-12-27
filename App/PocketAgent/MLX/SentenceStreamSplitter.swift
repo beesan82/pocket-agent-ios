@@ -41,8 +41,57 @@ struct SentenceStreamSplitter {
         let lead = String(sentence[...comma])
         let rest = String(sentence[sentence.index(after: comma)...])
         guard SpeechText.clean(lead).count >= minimumLeadLength,
-              rest.contains(where: { $0.isLetter || $0.isNumber }) else { return [sentence] }
+              rest.contains(where: isSpeakable) else { return [sentence] }
         return [lead, rest]
+    }
+
+    /// Removes and returns the pending lead that `splitLead` would cut, as soon as the first speakable
+    /// character after the comma has arrived, so nothing waits for the end of the sentence (ADR-066).
+    mutating func takeLead() -> String? {
+        guard !hasBoundary, let comma = pending.firstIndex(of: "、") else { return nil }
+        let rest = pending[pending.index(after: comma)...]
+        // Only that first character can settle it; later ones do not change the lead.
+        guard let last = rest.last, Self.isSpeakable(last), !rest.dropLast().contains(where: Self.isSpeakable)
+        else { return nil }
+        let lead = String(pending[...comma].drop(while: \.isWhitespace))
+        guard SpeechText.clean(lead).count >= Self.minimumLeadLength else { return nil }
+        pending = String(rest)
+        return lead
+    }
+
+    private static func isSpeakable(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber
+    }
+}
+
+/// Cuts the generated chunks into the segments to read aloud, each one as early as possible.
+/// Only the first sentence is split: it decides how long the user waits for the first sound (ADR-064).
+struct SpeechSegmenter {
+    private var splitter = SentenceStreamSplitter()
+    private var hasStarted = false
+
+    mutating func append(_ chunk: String) -> [String] {
+        var segments: [String] = []
+        for character in chunk {
+            for sentence in splitter.append(String(character)) { segments += speakable(sentence) }
+            if !hasStarted, let lead = splitter.takeLead() {
+                hasStarted = true
+                segments.append(lead)
+            }
+        }
+        return segments
+    }
+
+    /// The rest of the text, once the generation has ended.
+    mutating func flush() -> [String] {
+        guard let sentence = splitter.flush() else { return [] }
+        return speakable(sentence)
+    }
+
+    private mutating func speakable(_ sentence: String) -> [String] {
+        guard !SpeechText.clean(sentence).isEmpty else { return [] }
+        defer { hasStarted = true }
+        return hasStarted ? [sentence] : SentenceStreamSplitter.splitLead(sentence)
     }
 }
 

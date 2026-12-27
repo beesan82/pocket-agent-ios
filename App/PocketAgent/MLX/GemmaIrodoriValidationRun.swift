@@ -24,7 +24,7 @@ final class GemmaIrodoriValidationRun {
         var id: Self { self }
     }
 
-    /// The engine and voice that read the generated sentences. Irodori is the default (ADR-058).
+    /// The engine and voice that read the generated sentences. chibi-tts is the default (ADR-066).
     enum SpeechSource: Sendable {
         case irodori(directory: URL, voice: Voice)
         case chibi(directory: URL, voice: ChibiVoice)
@@ -62,8 +62,11 @@ final class GemmaIrodoriValidationRun {
         var firstToken: Double?
         /// Seconds from the same origin as `firstToken` and `firstPlayback`.
         var generationDone: Double?
+        /// When the first segment to read aloud was complete, from the same origin (ADR-066).
+        var firstSegment: Double?
         var speakStart: Double?
-        /// SDK metrics of the first synthesized segment, in seconds.
+        /// The first synthesized segment, in seconds: SDK metrics for Irodori. For chibi-tts only
+        /// `firstSynthesis`, measured around the call; its load time is `speechLoad`.
         var firstLoad: Double?
         var firstSynthesis: Double?
         var firstPlayback: Double?
@@ -290,16 +293,9 @@ final class GemmaIrodoriValidationRun {
         _ model: ModelContainer, prompt: String, queue: AsyncStream<Int>.Continuation,
         stream: AsyncStream<Int>, speech: SpeechSource, startedAt: ContinuousClock.Instant
     ) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await self.generate(model, prompt: prompt, queue: queue, startedAt: startedAt)
-            }
-            group.addTask {
-                try await self.speak(stream, speech: speech, startedAt: startedAt)
-            }
-            // Drain both children and surface the first error so the other child is cancelled.
-            for try await _ in group {}
-        }
+        try await SpeechPipeline.together(
+            generate: { try await self.generate(model, prompt: prompt, queue: queue, startedAt: startedAt) },
+            speak: { try await self.speak(stream, speech: speech, startedAt: startedAt) })
     }
 
     private func generate(
@@ -320,7 +316,7 @@ final class GemmaIrodoriValidationRun {
                 promptTokenCount: input.text.tokens.size, modelConfiguration: context.configuration,
                 tokenizer: context.tokenizer, iterator: iterator, toolCallPolicy: parameters.toolCallPolicy)
         }
-        var splitter = SentenceStreamSplitter()
+        var segmenter = SpeechSegmenter()
         await withTaskCancellationHandler {
             for await event in stream {
                 if Task.isCancelled { break }
@@ -330,7 +326,7 @@ final class GemmaIrodoriValidationRun {
                     if measurements.firstToken == nil { measurements.firstToken = Self.seconds(since: startedAt) }
                     if synthesisStarted { measurements.receivedChunkAfterSynthesisStarted = true }
                     output += chunk
-                    for sentence in splitter.append(chunk) { enqueue(sentence, in: queue) }
+                    enqueue(segmenter.append(chunk), in: queue, startedAt: startedAt)
                 case let .info(info):
                     measurements.tokensPerSecond = Self.finite(info.tokensPerSecond)
                     measurements.tokens = info.generationTokenCount
@@ -346,14 +342,14 @@ final class GemmaIrodoriValidationRun {
         }
         try Task.checkCancellation()
         measurements.generationDone = Self.seconds(since: startedAt)
-        if let sentence = splitter.flush() { enqueue(sentence, in: queue) }
+        enqueue(segmenter.flush(), in: queue, startedAt: startedAt)
     }
 
-    private func enqueue(_ text: String, in queue: AsyncStream<Int>.Continuation) {
-        guard !SpeechText.clean(text).isEmpty else { return }
-        // Only the first sentence is split: it decides how long the user waits for the first sound.
-        let segments = sentences.isEmpty ? SentenceStreamSplitter.splitLead(text) : [text]
+    private func enqueue(
+        _ segments: [String], in queue: AsyncStream<Int>.Continuation, startedAt: ContinuousClock.Instant
+    ) {
         for segment in segments {
+            if measurements.firstSegment == nil { measurements.firstSegment = Self.seconds(since: startedAt) }
             let id = sentences.count
             sentences.append(Sentence(id: id, text: segment))
             queue.yield(id)
@@ -363,6 +359,8 @@ final class GemmaIrodoriValidationRun {
     private func speak(
         _ queue: AsyncStream<Int>, speech: SpeechSource, startedAt: ContinuousClock.Instant
     ) async throws {
+        try Task.checkCancellation()
+        measurements.speakStart = Self.seconds(since: startedAt)
         switch speech {
         case let .irodori(directory, voice):
             try await speakIrodori(queue, voice: voice, directory: directory, startedAt: startedAt)
@@ -374,31 +372,24 @@ final class GemmaIrodoriValidationRun {
     private func speakIrodori(
         _ queue: AsyncStream<Int>, voice: Voice, directory: URL, startedAt: ContinuousClock.Instant
     ) async throws {
-        try Task.checkCancellation()
-        measurements.speakStart = Self.seconds(since: startedAt)
         let engine = IrodoriV5Engine(modelDirectory: directory)
         synthesisEngine = engine
         let player = ValidationAudioPlayer()
         self.player = player
 
-        // The group holds at most one child, the current playback, so synthesis stays serial and runs
-        // one segment ahead. Playback errors surface only at `next()` or `waitForAll()`, where `phase`
-        // is already `.playback`. Stopping or a failed synthesis cancels the child and its audio.
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for await id in queue {
-                try Task.checkCancellation()
-                let samples = try await synthesize(id, voice: voice, engine: engine)
-                if mode == .staged { phase = .playback }
-                sentences[id].state = .ready
-                _ = try await group.next()
-                try Task.checkCancellation()
-                group.addTask {
-                    try await self.play(samples, id: id, player: player, startedAt: startedAt)
-                }
-            }
-            try await group.waitForAll()
-        }
-        try Task.checkCancellation()
+        try await SpeechPipeline.run(queue, synthesize: { (id: Int) async throws -> [Float]? in
+            let samples = try await self.synthesize(id, voice: voice, engine: engine)
+            self.markReady(id)
+            return samples
+        }, play: { id, samples in
+            try await self.play(samples, id: id, player: player, startedAt: startedAt)
+        })
+    }
+
+    /// Set right after the synthesis: playback errors surface later, when `phase` is already `.playback`.
+    private func markReady(_ id: Int) {
+        if mode == .staged { phase = .playback }
+        sentences[id].state = .ready
     }
 
     private func synthesize(_ id: Int, voice: Voice, engine: IrodoriV5Engine) async throws -> [Float] {
@@ -447,7 +438,6 @@ final class GemmaIrodoriValidationRun {
     private func speakChibi(
         _ queue: AsyncStream<Int>, voice: ChibiVoice, directory: URL, startedAt: ContinuousClock.Instant
     ) async throws {
-        try Task.checkCancellation()
         measurements.availableBeforeSpeechLoad = DeviceProbes.availableMemoryBytes()
         let loadStart = ContinuousClock.now
         let speaker = try await ChibiSpeaker.load(directory: directory)
@@ -458,39 +448,42 @@ final class GemmaIrodoriValidationRun {
         let player = ValidationAudioPlayer(sampleRate: Double(ChibiSpeaker.sampleRate))
         self.player = player
 
-        for await id in queue {
-            try Task.checkCancellation()
-            let text = SpeechText.clean(sentences[id].text)
-            if mode == .staged { phase = .synthesis }
-            synthesisStarted = true
-            sentences[id].state = .synthesizing
-            sampleMemory()
-            try Task.checkCancellation()
-            let start = ContinuousClock.now
-            let result = try await speaker.speak(text, voice: voice)
-            let synthesisSeconds = Self.seconds(since: start)
-            try Task.checkCancellation()
+        try await SpeechPipeline.run(queue, synthesize: { (id: Int) async throws -> [Float]? in
+            guard let samples = try await self.synthesizeChibi(id, voice: voice, speaker: speaker) else { return nil }
+            self.markReady(id)
+            return samples
+        }, play: { id, samples in
+            try await self.play(samples, id: id, player: player, startedAt: startedAt)
+        })
+    }
 
-            measurements.skippedSentences = (measurements.skippedSentences ?? 0) + result.skippedSentences
-            sampleMemory()
-            guard !result.samples.isEmpty else {
-                sentences[id].state = .skipped
-                continue
-            }
-            let audioSeconds = Double(result.samples.count) / Double(ChibiSpeaker.sampleRate)
-            sentences[id].audioSeconds = audioSeconds
-            sentences[id].rtf = Self.finite(synthesisSeconds / audioSeconds)
-            try Task.checkCancellation()
+    /// nil when chibi-yomi could not read the sentence.
+    private func synthesizeChibi(_ id: Int, voice: ChibiVoice, speaker: ChibiSpeaker) async throws -> [Float]? {
+        let text = SpeechText.clean(sentences[id].text)
+        if mode == .staged { phase = .synthesis }
+        synthesisStarted = true
+        sentences[id].state = .synthesizing
+        sampleMemory()
+        try Task.checkCancellation()
+        let start = ContinuousClock.now
+        let result = try await speaker.speak(text, voice: voice)
+        let synthesisSeconds = Self.seconds(since: start)
+        try Task.checkCancellation()
+
+        measurements.skippedSentences = (measurements.skippedSentences ?? 0) + result.skippedSentences
+        sampleMemory()
+        try Task.checkCancellation()
+        guard !result.samples.isEmpty else {
+            sentences[id].state = .skipped
+            // The previous sentence may still be playing: its errors belong to the playback.
             if mode == .staged { phase = .playback }
-            try await player.play(result.samples) {
-                sentences[id].state = .playing
-                if measurements.firstPlayback == nil {
-                    measurements.firstPlayback = Self.seconds(since: startedAt)
-                }
-            }
-            try Task.checkCancellation()
-            sentences[id].state = .finished
+            return nil
         }
+        if measurements.firstSynthesis == nil { measurements.firstSynthesis = synthesisSeconds }
+        let audioSeconds = Double(result.samples.count) / Double(ChibiSpeaker.sampleRate)
+        sentences[id].audioSeconds = audioSeconds
+        sentences[id].rtf = Self.finite(synthesisSeconds / audioSeconds)
+        return result.samples
     }
 
     private func sampleMemory(warning: Bool = false) {
@@ -513,6 +506,7 @@ final class GemmaIrodoriValidationRun {
         }
         add("load_s", measurements.load)
         add("first_chunk_s", measurements.firstToken)
+        add("first_segment_s", measurements.firstSegment)
         add("generation_done_s", measurements.generationDone)
         add("speak_start_s", measurements.speakStart)
         add("first_load_s", measurements.firstLoad)

@@ -109,6 +109,23 @@ struct ModelStorageTests {
         #expect(!paths.contains("models/\(MLXModelRegistry.supersededGemmaID)"))
     }
 
+    /// The default voice lives beside `models`: it must count as a model, not as a leftover (ADR-066).
+    @Test func chibiIsAKnownModelAndNotALeftover() async throws {
+        defer { cleanUp() }
+        let voice = try allocated(write(10_000, to: "\(ModelStorage.chibiPath)/a.gguf", in: base))
+        #expect(ChibiModelStore.defaultDirectory.path
+            == MLXModelStore.baseDirectory.appending(path: ModelStorage.chibiPath).path)
+
+        let usage = await ModelStorage.scan(base: base, irodori: irodori)
+
+        #expect(usage.chibiBytes == voice)
+        #expect(usage.unknown.isEmpty)
+        #expect(usage.totalBytes == voice)
+        #expect(throws: ModelStorage.DeletionRefused.self) {
+            try ModelStorage.deleteUnknown(path: ModelStorage.chibiPath, in: base, known: ModelStorage.knownPaths)
+        }
+    }
+
     // MARK: Deletion
 
     @Test func deletingAnUnknownDirectoryKeepsItsNeighbours() throws {
