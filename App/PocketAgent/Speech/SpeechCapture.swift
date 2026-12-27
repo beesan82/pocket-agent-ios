@@ -93,8 +93,12 @@ final class SpeechCapture: TranscriptSource {
         }
         reason = SpeechAvailability.reason(
             isAvailable: isAvailable, languages: statuses,
-            permissionGranted: AVAudioApplication.shared.recordPermission == .granted
-                && SFSpeechRecognizer.authorizationStatus() == .authorized)
+            permissionGranted: permissionGranted)
+    }
+
+    var permissionGranted: Bool {
+        AVAudioApplication.shared.recordPermission == .granted
+            && SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
     /// Asks for microphone and speech recognition permission (only those not yet decided).
@@ -109,12 +113,12 @@ final class SpeechCapture: TranscriptSource {
     }
 
     /// Downloads the transcription assets of every locale. Call only from a user tap.
-    func installAssets() async throws {
+    /// A failure is the caller's to show; the capture's own state is not touched.
+    func installAssets(onProgress: @escaping @MainActor (Double) -> Void = { _ in }) async throws {
         do {
-            try await Self.downloadAssets(locales: transcriberLocales.isEmpty ? locales : transcriberLocales)
+            try await Self.downloadAssets(
+                locales: transcriberLocales.isEmpty ? locales : transcriberLocales, onProgress: onProgress)
         } catch {
-            // Never overwrite a running capture's state.
-            if state == .idle || Self.isFailed(state) { state = .failed(Self.installFailedText) }
             await refreshAvailability()
             throw error
         }
@@ -389,11 +393,6 @@ final class SpeechCapture: TranscriptSource {
         }
     }
 
-    private static func isFailed(_ state: State) -> Bool {
-        if case .failed = state { return true }
-        return false
-    }
-
     private func cancelPipeline() async {
         if let pipeline { await pipeline.cancel() }
         resultsTask?.cancel()
@@ -447,9 +446,20 @@ final class SpeechCapture: TranscriptSource {
         }
     }
 
-    nonisolated private static func downloadAssets(locales: [Locale]) async throws {
+    nonisolated private static func downloadAssets(
+        locales: [Locale], onProgress: @escaping @MainActor (Double) -> Void
+    ) async throws {
         let transcribers = locales.map { SpeechTranscriber(locale: $0, preset: .progressiveTranscription) }
         if let request = try await AssetInventory.assetInstallationRequest(supporting: transcribers) {
+            // Sampled like the model downloads: Progress is thread-safe to read.
+            let progress = request.progress
+            let sampler = Task { @MainActor in
+                while !Task.isCancelled {
+                    onProgress(progress.fractionCompleted)
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+            defer { sampler.cancel() }
             try await request.downloadAndInstall()
         }
     }

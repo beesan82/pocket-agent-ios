@@ -1,5 +1,6 @@
 import AgentRunKit
 import Foundation
+import PocketAgentCore
 
 /// User-facing text for model failures (AT-01).
 ///
@@ -12,7 +13,7 @@ public enum LLMErrorDescriber {
         }
         switch transport {
         case let .httpError(statusCode, _) where statusCode == 401 || statusCode == 403:
-            return "APIキーが無効か、権限がありません。設定画面でキーを確認してください。"
+            return "APIキーが無効か、権限がありません。\(SettingsRow.cloud.place)でキーを確認してください。"
         case let .httpError(statusCode, _) where statusCode == 429:
             return "リクエストが混雑しています。しばらく待ってから再試行してください。"
         case .rateLimited:

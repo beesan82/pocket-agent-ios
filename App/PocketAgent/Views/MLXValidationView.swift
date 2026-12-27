@@ -89,7 +89,7 @@ struct MLXValidationView: View {
                     .buttonStyle(.bordered)
                     .disabled(uploading || !hasToken)
                 if !hasToken {
-                    Text("設定の開発者モードでトークンを保存してください")
+                    Text("\(SettingsRow.developer.place)でトークンを保存してください")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if uploading { ProgressView("送信中…") }

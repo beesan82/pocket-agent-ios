@@ -1,3 +1,4 @@
+import PocketAgentCore
 import SwiftUI
 
 /// The lock screen, and before it the one-time question whether to lock at all. Shows no content.
@@ -51,7 +52,7 @@ struct AppLockView: View {
         .disabled(lock.isChanging)
         Button("ロックせずに使う") { Task { await lock.answerFirstChoice(lockOn: false) } }
             .disabled(lock.isChanging)
-        Text("設定でいつでも変えられます。").font(.footnote).foregroundStyle(.secondary)
+        Text("\(SettingsRow.vault.place)でいつでも変えられます。").font(.footnote).foregroundStyle(.secondary)
     }
 }
 

@@ -16,8 +16,8 @@ struct MeetingView: View {
     let measurementLog: MeasurementLog
     let settingsView: SettingsView
 
-    @State private var speechMessage: String?
-    @State private var confirmInstall = false
+    @State private var setup = RecordingSetup()
+    @State private var confirmSetup = false
     @State private var confirmDiscardUnsaved = false
     @State private var modelTask: Task<Void, Never>?
     /// Two languages (ja/en) for the next meeting, remembered between launches.
@@ -92,9 +92,9 @@ struct MeetingView: View {
                 didAttemptAutoStart = true
                 switch meeting.state {
                 case .idle, .saved:
-                    startMeeting()
+                    startTapped()
                 case let .failed(message) where message != MeetingSession.saveFailedText:
-                    startMeeting()
+                    startTapped()
                 case .preparing, .recording, .paused, .finishing, .failed:
                     break
                 }
@@ -122,13 +122,8 @@ struct MeetingView: View {
             translationConfig = nil
         }
         .stopsJournalGeneration(runtime: mlxRuntime) { meeting.stopNotesUpdate() }
-        .confirmationDialog(
-            "\(languageNames)の音声認識データをダウンロードします（通信が発生します）",
-            isPresented: $confirmInstall, titleVisibility: .visible
-        ) {
-            Button("ダウンロード") { installAssets() }
-            Button("キャンセル", role: .cancel) {}
-        }
+        .recordingSetupDialog(isPresented: $confirmSetup, languages: languageNames, subject: "会議") { beginSetup() }
+        .endsRecordingSetup(setup)
         .confirmationDialog(
             "前の会議をまだ保存できていません。保存せずに始めると、途中保存できた所までしか残りません。",
             isPresented: $confirmDiscardUnsaved, titleVisibility: .visible
@@ -157,19 +152,20 @@ struct MeetingView: View {
             default:
                 EmptyView()
             }
-            Button {
-                if meeting.hasUnsavedMeeting { confirmDiscardUnsaved = true } else { startMeeting() }
-            } label: {
+            Button { startTapped() } label: {
                 Label("会議を開始", systemImage: "waveform")
                     .font(.title2)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 8)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(meeting.source.reason != nil)
+            .disabled(setup.isBusy || meeting.source.reason?.canBePrepared == false)
             languagePickers
                 .padding(.horizontal, 40)
-            speechAvailability
+                // The setup prepares the capture of the languages chosen when it began.
+                .disabled(setup.isBusy)
+            RecordingSetupPanel(setup: setup, reason: meeting.source.reason, subject: "会議") { beginSetup() }
+                .padding(.horizontal)
             if meeting.bilingual {
                 translationAvailability
             }
@@ -186,31 +182,6 @@ struct MeetingView: View {
     }
 
     @ViewBuilder
-    private var speechAvailability: some View {
-        if let reason = meeting.source.reason {
-            VStack(spacing: 8) {
-                Text(reason.userMessage).font(.footnote).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                switch reason {
-                case .assetsNotInstalled, .languageAssetsNotInstalled:
-                    Button("音声データを入手") { confirmInstall = true }.font(.footnote)
-                case .permissionDenied:
-                    Button("マイクと音声認識を許可") {
-                        Task { await meeting.source.requestPermissions() }
-                    }
-                    .font(.footnote)
-                case .moduleUnavailable, .japaneseUnsupported, .languageUnsupported:
-                    EmptyView()
-                }
-            }
-            .padding(.horizontal)
-        }
-        if let speechMessage {
-            Text(speechMessage).font(.footnote).foregroundStyle(.red)
-        }
-    }
-
-    @ViewBuilder
     private var translationAvailability: some View {
         if translationEngine == .plamo {
             plamoTranslationAvailability
@@ -222,7 +193,7 @@ struct MeetingView: View {
     /// PLaMo has no consent sheet: the model is downloaded from Settings, so no button here.
     private var plamoTranslationAvailability: some View {
         VStack(spacing: 8) {
-            let model = plamoStore.status == .downloaded ? "ダウンロード済み" : "未ダウンロード — 設定から入手できます"
+            let model = plamoStore.status == .downloaded ? "ダウンロード済み" : "未ダウンロード — \(SettingsRow.model.place)から入手できます"
             Text("翻訳: PLaMo 3 Translate（モデル \(model)）")
                 .font(.footnote).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -518,8 +489,24 @@ struct MeetingView: View {
         try await box.session.prepareTranslation()
     }
 
+    private func startTapped() {
+        guard let reason = meeting.source.reason else { return requestStart() }
+        if reason.needsDownload {
+            confirmSetup = true
+        } else if reason.canBePrepared {
+            beginSetup()
+        }
+    }
+
+    private func beginSetup() {
+        setup.begin(with: meeting.source) { requestStart() }
+    }
+
+    private func requestStart() {
+        if meeting.hasUnsavedMeeting { confirmDiscardUnsaved = true } else { startMeeting() }
+    }
+
     private func startMeeting(discardingUnsaved: Bool = false) {
-        speechMessage = nil
         modelTask?.cancel()
         let current = backend
         modelTask = Task {
@@ -549,17 +536,6 @@ struct MeetingView: View {
             let client = await JournalModelAccess.client(current, store: mlxStore, runtime: mlxRuntime)
             guard !Task.isCancelled, let client else { return }
             meeting.assistant = JournalModelAccess.assistant(client: client, backend: current)
-        }
-    }
-
-    private func installAssets() {
-        Task {
-            do {
-                try await meeting.source.installAssets()
-                speechMessage = nil
-            } catch {
-                speechMessage = SpeechCapture.installFailedText
-            }
         }
     }
 }

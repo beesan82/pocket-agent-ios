@@ -185,7 +185,7 @@ struct MLXModelsView: View {
         return row(plamoStore.model.displayName, bytes: bytes) {
             VStack(alignment: .leading, spacing: 2) {
                 if status == .notDownloaded, hasFiles { partialText } else { PlamoModelStatusView(status: status) }
-                if status != .downloaded { sourceText("設定の「翻訳エンジン」でダウンロードできます") }
+                if status != .downloaded { sourceText("\(SettingsRow.model.place)の「翻訳エンジン」でダウンロードできます") }
             }
         } actions: {
             if case .downloading = status {
@@ -215,7 +215,7 @@ struct MLXModelsView: View {
                 } else {
                     Text("未ダウンロード").font(.subheadline)
                 }
-                if !installed { sourceText("「Gemma + Irodori 同時実行検証」でダウンロードできます") }
+                if !installed { sourceText("\(SettingsRow.voice.place)でダウンロードできます") }
                 if let text = chibi.message { sourceText(text) }
             }
         } actions: {
@@ -272,7 +272,9 @@ struct MLXModelsView: View {
                 } else {
                     Text("未ダウンロード").font(.subheadline)
                 }
-                if !installed { sourceText("「Gemma + Irodori 同時実行検証」でダウンロードできます") }
+                if !installed {
+                    sourceText("\(SettingsRow.developer.place)で開発者モードをオンにすると、「\(ValidationEntry.gemmaIrodori.title)」からダウンロードできます")
+                }
                 if let text = irodori.message { sourceText(text) }
             }
         } actions: {

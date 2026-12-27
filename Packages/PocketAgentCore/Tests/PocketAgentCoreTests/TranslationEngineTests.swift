@@ -106,7 +106,7 @@ struct TranslationEngineResolverTests {
 
     @Test func unavailableReasonsHaveUserMessages() {
         #expect(TranslationEngineResolver.UnavailableReason.applePairNotInstalled.userMessage == "翻訳データが未導入です")
-        #expect(TranslationEngineResolver.UnavailableReason.plamoModelNotDownloaded.userMessage.contains("設定からダウンロード"))
+        #expect(TranslationEngineResolver.UnavailableReason.plamoModelNotDownloaded.userMessage.contains("設定の「モデル」からダウンロード"))
         #expect(TranslationEngineResolver.UnavailableReason.plamoRuntimeUnavailable.userMessage
             == "PLaMo 3 Translate の推論ランタイムが利用できません")
     }

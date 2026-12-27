@@ -13,9 +13,9 @@ enum RunFailureText {
         case let .unavailable(reason):
             reason.userMessage
         case .credentialReadFailed:
-            "APIキーを読み出せませんでした。設定画面で保存し直してください。"
+            "APIキーを読み出せませんでした。\(SettingsRow.cloud.place)で保存し直してください。"
         case .clientCreationFailed:
-            "モデルを準備できませんでした。設定画面のモデルIDを確認してください。"
+            "モデルを準備できませんでした。\(SettingsRow.cloud.place)でモデルIDを確認してください。"
         }
     }
 

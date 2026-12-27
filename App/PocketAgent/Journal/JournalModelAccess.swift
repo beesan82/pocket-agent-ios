@@ -129,7 +129,8 @@ struct JournalModelStatusView: View {
                             MLXModelsView(store: store, measurementLog: measurementLog)
                         }
                     } else {
-                        Text("設定タブの「ローカル（端末内）」でダウンロードしてください")
+                        // The sheet has no way to Settings; the record screen behind it does.
+                        Text("「後で続ける」でこの画面を閉じ、記録画面の右上の歯車から設定を開けます。")
                             .font(.footnote)
                     }
                 case .unloadedForMemory:

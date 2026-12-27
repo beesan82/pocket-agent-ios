@@ -25,9 +25,12 @@ protocol TranscriptSource: AnyObject {
     var reason: SpeechUnavailableReason? { get }
     /// Seconds since the current capture's audio started (the clock of `.candidate` times).
     var elapsed: TimeInterval { get }
+    /// Microphone and speech recognition are both allowed (`reason` names missing data first).
+    var permissionGranted: Bool { get }
     func refreshAvailability() async
     func requestPermissions() async
-    func installAssets() async throws
+    /// Downloads the speech data, reporting 0...1 while it runs. Call only from a user tap.
+    func installAssets(onProgress: @escaping @MainActor (Double) -> Void) async throws
     /// Starts recording and returns this capture's events; the stream ends when the capture stops or fails.
     func start() async throws -> AsyncStream<TranscriptEvent>
     func stop() async

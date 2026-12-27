@@ -51,7 +51,7 @@ public enum ModelUnavailableReason: Sendable, Equatable {
     public var userMessage: String {
         switch self {
         case .missingAPIKey:
-            "Claude APIキーが保存されていません。設定画面で入力してください。"
+            "Claude APIキーが保存されていません。\(SettingsRow.cloud.place)で入力してください。"
         case .deviceNotEligible:
             "この端末はApple Intelligenceに対応していません。"
         case .appleIntelligenceNotEnabled:
@@ -63,7 +63,7 @@ public enum ModelUnavailableReason: Sendable, Equatable {
         case .simulatorUnsupported:
             "シミュレータでは端末内モデルを利用できません"
         case .modelNotDownloaded:
-            "モデルが未ダウンロードです。設定の「モデル容量・管理」からダウンロードしてください"
+            "モデルが未ダウンロードです。\(SettingsRow.model.place)からダウンロードしてください"
         case .modelLoading:
             "モデルを読み込み中です"
         case let .insufficientDiskSpace(requiredBytes):

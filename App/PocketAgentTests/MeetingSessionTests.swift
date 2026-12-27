@@ -18,9 +18,19 @@ final class FakeTranscriptSource: TranscriptSource {
 
     enum FakeError: Error { case start }
 
+    var permissionGranted = true
+    /// What the user answers to the permission prompt, and what `reason` becomes then.
+    var onRequestPermissions: (@MainActor (FakeTranscriptSource) -> Void)?
+    /// The scripted download; `reason` stays as it is unless this changes it.
+    var onInstall: (@MainActor (FakeTranscriptSource, @MainActor (Double) -> Void) async throws -> Void)?
+    private(set) var installCount = 0
+
     func refreshAvailability() async {}
-    func requestPermissions() async {}
-    func installAssets() async throws {}
+    func requestPermissions() async { onRequestPermissions?(self) }
+    func installAssets(onProgress: @escaping @MainActor (Double) -> Void) async throws {
+        installCount += 1
+        try await onInstall?(self, onProgress)
+    }
 
     func start() async throws -> AsyncStream<TranscriptEvent> {
         startCount += 1

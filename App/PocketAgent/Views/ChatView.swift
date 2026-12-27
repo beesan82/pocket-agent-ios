@@ -67,7 +67,8 @@ private struct ChatContent: View {
     @FocusState private var inputFocused: Bool
     @State private var speech = SpeechCapture()
     @State private var speechMessage: String?
-    @State private var confirmInstall = false
+    @State private var setup = RecordingSetup()
+    @State private var confirmSetup = false
 
     private var isRunning: Bool { session.isBusy }
 
@@ -134,13 +135,8 @@ private struct ChatContent: View {
         }
         .safeAreaInset(edge: .bottom) { inputBar }
         .task { await speech.refreshAvailability() }
-        .confirmationDialog(
-            "日本語の音声認識データをダウンロードしますか？（通信が発生します）",
-            isPresented: $confirmInstall, titleVisibility: .visible
-        ) {
-            Button("ダウンロード") { installAssets() }
-            Button("キャンセル", role: .cancel) {}
-        }
+        .recordingSetupDialog(isPresented: $confirmSetup, languages: "日本語") { beginSetup() }
+        .endsRecordingSetup(setup)
         .onDisappear { stopRecording() }
         .onAppLock { stopRecording() }
         // A recording that fails on its own (e.g. an interruption) keeps what was recognized so far.
@@ -174,7 +170,7 @@ private struct ChatContent: View {
                 Text("ダウンロードモデル（端末内）: 外部へ送信しません")
                     .font(.caption).foregroundStyle(.secondary)
                 if needsModelDownload {
-                    NavigationLink("設定でダウンロードする") { settingsView }
+                    NavigationLink("設定でダウンロードする") { settingsView.modelScreen }
                         .font(.footnote)
                 }
                 if mlxRuntime.state == .unloadedForMemory {
@@ -216,18 +212,8 @@ private struct ChatContent: View {
 
     @ViewBuilder
     private var voiceStatus: some View {
-        if let reason = speech.reason, !isRecordingBusy {
-            HStack {
-                Text(reason.userMessage).font(.caption).foregroundStyle(.secondary)
-                switch reason {
-                case .assetsNotInstalled, .languageAssetsNotInstalled:
-                    Button("音声データを入手") { confirmInstall = true }.font(.caption)
-                case .permissionDenied:
-                    Button("マイクと音声認識を許可") { Task { await speech.requestPermissions() } }.font(.caption)
-                case .moduleUnavailable, .japaneseUnsupported, .languageUnsupported:
-                    EmptyView()
-                }
-            }
+        if !isRecordingBusy {
+            RecordingSetupPanel(setup: setup, reason: speech.reason, isBlocked: isRunning) { beginSetup() }
         }
         if case let .failed(text) = speech.state {
             Text(text).font(.caption).foregroundStyle(.red)
@@ -257,16 +243,28 @@ private struct ChatContent: View {
             ProgressView().frame(width: 34, height: 34)
                 .accessibilityLabel("音声入力を準備中")
         case .idle, .failed:
-            Button { startRecording() } label: {
+            Button { micTapped() } label: {
                 Image(systemName: "mic.circle.fill").font(.title)
             }
-            .disabled(speech.reason != nil || isRunning)
+            .disabled(isRunning || setup.isBusy || speech.reason?.canBePrepared == false)
             .accessibilityLabel("音声入力")
             .accessibilityHint(speech.reason?.userMessage ?? "")
         }
     }
 
+    private func micTapped() {
+        guard let reason = speech.reason else { return startRecording() }
+        if reason.needsDownload { confirmSetup = true } else { beginSetup() }
+    }
+
+    private func beginSetup() {
+        inputFocused = false
+        setup.begin(with: speech) { startRecording() }
+    }
+
     private func startRecording() {
+        // After a long setup a reply may be running by now.
+        guard !isRunning, !isRecordingBusy else { return }
         inputFocused = false
         speechMessage = nil
         Task {
@@ -296,17 +294,6 @@ private struct ChatContent: View {
         let outcome = ChatVoiceInput.afterStop(existing: input, recognized: speech.finalText, failed: failed)
         input = outcome.input
         speechMessage = outcome.message
-    }
-
-    private func installAssets() {
-        Task {
-            do {
-                try await speech.installAssets()
-                speechMessage = nil
-            } catch {
-                speechMessage = SpeechCapture.installFailedText
-            }
-        }
     }
 
     private func send() {

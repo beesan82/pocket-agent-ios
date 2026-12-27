@@ -23,7 +23,8 @@ struct JournalView: View {
     @State private var deleteError: String?
     @State private var speech = SpeechCapture()
     @State private var speechMessage: String?
-    @State private var confirmInstall = false
+    @State private var setup = RecordingSetup()
+    @State private var confirmSetup = false
     @State private var capture: CaptureRequest?
     /// A recording ended by the app lock: opened after unlocking, kept as the draft until then.
     @State private var heldCapture: CaptureRequest?
@@ -163,13 +164,8 @@ struct JournalView: View {
                 reloadToken += 1
             }
         }
-        .confirmationDialog(
-            "日本語の音声認識データをダウンロードしますか？（通信が発生します）",
-            isPresented: $confirmInstall, titleVisibility: .visible
-        ) {
-            Button("ダウンロード") { installAssets() }
-            Button("キャンセル", role: .cancel) {}
-        }
+        .recordingSetupDialog(isPresented: $confirmSetup, languages: "日本語") { beginSetup() }
+        .endsRecordingSetup(setup)
         .onDisappear { stopRecordingOnLeave() }
         .onChange(of: lock.isLocked) { _, locked in
             if locked {
@@ -292,19 +288,8 @@ struct JournalView: View {
 
     private var recorder: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let reason = speech.reason, !isRecordingBusy {
-                Text(reason.userMessage).font(.footnote).foregroundStyle(.secondary)
-                switch reason {
-                case .assetsNotInstalled, .languageAssetsNotInstalled:
-                    Button("音声データを入手") { confirmInstall = true }.font(.footnote)
-                case .permissionDenied:
-                    Button("マイクと音声認識を許可") {
-                        Task { await speech.requestPermissions() }
-                    }
-                    .font(.footnote)
-                case .moduleUnavailable, .japaneseUnsupported, .languageUnsupported:
-                    EmptyView()
-                }
+            if !isRecordingBusy {
+                RecordingSetupPanel(setup: setup, reason: speech.reason, isBlocked: isRecordingBlocked) { beginSetup() }
             }
             if case let .failed(text) = speech.state {
                 Text(text).font(.footnote).foregroundStyle(.red)
@@ -348,10 +333,10 @@ struct JournalView: View {
             ProgressView().frame(width: 34, height: 34)
                 .accessibilityLabel("音声入力を準備中")
         case .idle, .failed:
-            Button { startRecording() } label: {
+            Button { micTapped() } label: {
                 Image(systemName: "mic.circle.fill").font(.title)
             }
-            .disabled(speech.reason != nil || drafts.draft != nil || drafts.errorMessage != nil || meetingIsOpen)
+            .disabled(isRecordingBlocked || setup.isBusy || speech.reason?.canBePrepared == false)
             .accessibilityLabel("録音")
             .accessibilityHint(meetingIsOpen ? "会議中は短い音声入力を開始できません" : speech.reason?.userMessage ?? "")
         }
@@ -364,7 +349,23 @@ struct JournalView: View {
         capture = CaptureRequest(source: .text, transcript: text, draft: drafts.draft)
     }
 
+    /// A draft or a meeting in progress; also checked again after the setup, which can take minutes.
+    private var isRecordingBlocked: Bool {
+        drafts.draft != nil || drafts.errorMessage != nil || meetingIsOpen
+    }
+
+    private func micTapped() {
+        guard let reason = speech.reason else { return startRecording() }
+        if reason.needsDownload { confirmSetup = true } else { beginSetup() }
+    }
+
+    private func beginSetup() {
+        inputFocused = false
+        setup.begin(with: speech) { startRecording() }
+    }
+
     private func startRecording() {
+        guard !isRecordingBlocked, !isRecordingBusy else { return }
         inputFocused = false
         speechMessage = nil
         Task {
@@ -413,17 +414,6 @@ struct JournalView: View {
         let draft = JournalDraft(source: .voice, transcript: text)
         do { try drafts.save(draft) } catch { /* Shown by the store; the text stays in memory. */ }
         heldCapture = CaptureRequest(source: .voice, transcript: text, draft: draft)
-    }
-
-    private func installAssets() {
-        Task {
-            do {
-                try await speech.installAssets()
-                speechMessage = nil
-            } catch {
-                speechMessage = SpeechCapture.installFailedText
-            }
-        }
     }
 }
 
