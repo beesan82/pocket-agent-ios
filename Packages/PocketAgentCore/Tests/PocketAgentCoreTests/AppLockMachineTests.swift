@@ -36,14 +36,17 @@ struct AppLockMachineTests {
 
     @Test func onlyASuccessOpens() {
         var machine = AppLockMachine(setting: .on)
-        #expect(machine.beginAuthentication())
+        let started = machine.beginAuthentication()
+        #expect(started)
         #expect(machine.phase == .authenticating)
         #expect(machine.isLocked)
-        #expect(!machine.beginAuthentication())  // one at a time
+        let startedWhileAuthenticating = machine.beginAuthentication()
+        #expect(!startedWhileAuthenticating)  // one at a time
         machine.finishAuthentication(succeeded: false)
         #expect(machine.phase == .locked)
 
-        #expect(machine.beginAuthentication())
+        let retried = machine.beginAuthentication()
+        #expect(retried)
         machine.finishAuthentication(succeeded: true)
         #expect(machine.phase == .open)
     }

@@ -12,43 +12,52 @@ struct RecordingSetupMachineTests {
     @Test func oneTapLeadsToTheRecording() {
         var machine = RecordingSetupMachine()
         #expect(machine.phase == .idle)
-        #expect(machine.begin())
+        let started = machine.begin()
+        #expect(started)
         #expect(machine.phase == .askingPermission)
-        #expect(machine.permissionAnswered(granted: true, missing: .speechData) == .download)
+        let permissionStep = machine.permissionAnswered(granted: true, missing: .speechData)
+        #expect(permissionStep == .download)
         #expect(machine.phase == .downloading(nil))
         machine.downloadProgressed(to: 0.4)
         #expect(machine.phase == .downloading(0.4))
-        #expect(machine.downloadEnded(succeeded: true, missing: .nothing) == .record)
+        let downloadStep = machine.downloadEnded(succeeded: true, missing: .nothing)
+        #expect(downloadStep == .record)
         #expect(machine.phase == .idle)
     }
 
     @Test func onlyPermissionMissingRecordsWithoutDownload() {
         var machine = RecordingSetupMachine()
         _ = machine.begin()
-        #expect(machine.permissionAnswered(granted: true, missing: .nothing) == .record)
+        let permissionStep = machine.permissionAnswered(granted: true, missing: .nothing)
+        #expect(permissionStep == .record)
         #expect(!machine.isBusy)
     }
 
     @Test func refusedPermissionDownloadsNothing() {
         var machine = RecordingSetupMachine()
         _ = machine.begin()
-        #expect(machine.permissionAnswered(granted: false, missing: .speechData) == .stop)
+        let permissionStep = machine.permissionAnswered(granted: false, missing: .speechData)
+        #expect(permissionStep == .stop)
         #expect(machine.phase == .failed(.permissionRefused))
     }
 
     @Test func unusableLanguageStops() {
         var machine = RecordingSetupMachine()
         _ = machine.begin()
-        #expect(machine.permissionAnswered(granted: true, missing: .unusable) == .stop)
+        let permissionStep = machine.permissionAnswered(granted: true, missing: .unusable)
+        #expect(permissionStep == .stop)
         #expect(machine.phase == .idle)
     }
 
     @Test func secondTapIsIgnoredWhileBusy() {
         var machine = RecordingSetupMachine()
-        #expect(machine.begin())
-        #expect(!machine.begin())
+        let started = machine.begin()
+        #expect(started)
+        let startedWhileAsking = machine.begin()
+        #expect(!startedWhileAsking)
         machine = downloading()
-        #expect(!machine.begin())
+        let startedWhileDownloading = machine.begin()
+        #expect(!startedWhileDownloading)
         #expect(machine.phase == .downloading(nil))
     }
 
@@ -73,15 +82,19 @@ struct RecordingSetupMachineTests {
 
     @Test func failedDownloadCanBeRetried() {
         var machine = downloading()
-        #expect(machine.downloadEnded(succeeded: false, missing: .speechData) == .stop)
+        let downloadStep = machine.downloadEnded(succeeded: false, missing: .speechData)
+        #expect(downloadStep == .stop)
         #expect(machine.phase == .failed(.downloadFailed))
-        #expect(machine.begin())
-        #expect(machine.permissionAnswered(granted: true, missing: .speechData) == .download)
+        let retried = machine.begin()
+        #expect(retried)
+        let permissionStep = machine.permissionAnswered(granted: true, missing: .speechData)
+        #expect(permissionStep == .download)
     }
 
     @Test func downloadWithoutDataCountsAsFailed() {
         var machine = downloading()
-        #expect(machine.downloadEnded(succeeded: true, missing: .speechData) == .stop)
+        let downloadStep = machine.downloadEnded(succeeded: true, missing: .speechData)
+        #expect(downloadStep == .stop)
         #expect(machine.phase == .failed(.downloadFailed))
     }
 
@@ -89,7 +102,8 @@ struct RecordingSetupMachineTests {
         var machine = downloading()
         machine.screenLeft()
         #expect(machine.isBusy)
-        #expect(machine.downloadEnded(succeeded: true, missing: .nothing) == .stop)
+        let downloadStep = machine.downloadEnded(succeeded: true, missing: .nothing)
+        #expect(downloadStep == .stop)
         #expect(machine.phase == .idle)
     }
 
@@ -97,7 +111,8 @@ struct RecordingSetupMachineTests {
         var machine = RecordingSetupMachine()
         _ = machine.begin()
         machine.screenLeft()
-        #expect(machine.permissionAnswered(granted: true, missing: .speechData) == .stop)
+        let permissionStep = machine.permissionAnswered(granted: true, missing: .speechData)
+        #expect(permissionStep == .stop)
         #expect(machine.phase == .idle)
     }
 }

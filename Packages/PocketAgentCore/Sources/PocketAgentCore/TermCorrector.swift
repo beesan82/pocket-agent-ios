@@ -166,6 +166,6 @@ public enum TermCorrector {
     }
 
     private static func isSentenceEnd(_ character: Character) -> Bool {
-        "。！？!?\n".contains(character)
+        character.isNewline || "。！？!?".contains(character)
     }
 }

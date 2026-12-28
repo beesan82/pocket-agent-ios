@@ -101,6 +101,16 @@ struct TermCorrectorTests {
         #expect(TermCorrector.correct(rest, precedingText: "線幅を測定しました。").totalCount == 0)
     }
 
+    @Test func measurementContextStopsAtLineBreaksAndAtFortyCharacters() {
+        for newline in ["\n", "\r", "\r\n"] {
+            #expect(TermCorrector.correct("企画外" + newline + "測定").totalCount == 0)
+            #expect(TermCorrector.correct("企画外", precedingText: "測定" + newline).totalCount == 0)
+        }
+        let within = "測定" + String(repeating: "あ", count: 38)
+        #expect(TermCorrector.correct("企画外", precedingText: within).totalCount == 1)
+        #expect(TermCorrector.correct("企画外", precedingText: within + "あ").totalCount == 0)
+    }
+
     @Test func userTermsAreAppliedAfterTheBuiltInRules() throws {
         let term = try #require(UserTerm(misrecognition: "露光装置", correction: "ろこう装置"))
         let outcome = TermCorrector.correct("路行装置の納期です", userTerms: [term])
