@@ -53,7 +53,7 @@ final class ReadAloudController {
     @ObservationIgnored private let modelDirectory: @MainActor () -> URL?
     @ObservationIgnored private let isRecording: @MainActor () -> Bool
     @ObservationIgnored private let load: @MainActor (URL) async throws -> any SpeechSynthesizing
-    @ObservationIgnored private let makePlayer: @MainActor () -> any SpeechAudioPlaying
+    @ObservationIgnored private let makePlayer: @MainActor (SpeechPlaybackKind) -> any SpeechAudioPlaying
 
     /// Kept after the first load and reused by every later reading.
     @ObservationIgnored private var engine: (any SpeechSynthesizing)?
@@ -79,8 +79,8 @@ final class ReadAloudController {
         load: @escaping @MainActor (URL) async throws -> any SpeechSynthesizing = {
             try await ChibiSpeaker.load(directory: $0)
         },
-        makePlayer: @escaping @MainActor () -> any SpeechAudioPlaying = {
-            SpeechAudioPlayer(sampleRate: Double(ChibiSpeaker.sampleRate))
+        makePlayer: @escaping @MainActor (SpeechPlaybackKind) -> any SpeechAudioPlaying = {
+            SpeechAudioPlayer(sampleRate: Double(ChibiSpeaker.sampleRate), kind: $0)
         }
     ) {
         self.modelDirectory = modelDirectory
@@ -94,7 +94,7 @@ final class ReadAloudController {
     /// Starts following a new reply. Without this call `feed` does nothing, so a reading the user
     /// stopped does not start again with the next piece of the same reply.
     func beginReply(voice: ChibiVoice) {
-        guard start(voice: voice) else { return }
+        guard start(voice: voice, kind: .automatic) else { return }
         followsReply = true
     }
 
@@ -121,7 +121,7 @@ final class ReadAloudController {
     // MARK: A finished text
 
     func speak(text: String, voice: ChibiVoice) {
-        guard start(voice: voice) else { return }
+        guard start(voice: voice, kind: .explicit) else { return }
         enqueue(segmenter.append(text))
         enqueue(segmenter.flush())
         queue?.finish()
@@ -137,7 +137,7 @@ final class ReadAloudController {
     // MARK: - Private
 
     /// Stops the previous reading and prepares a new one. False when nothing can be read now.
-    private func start(voice: ChibiVoice) -> Bool {
+    private func start(voice: ChibiVoice, kind: SpeechPlaybackKind) -> Bool {
         stop()
         guard !isRecording() else {
             state = .unavailable(.recording)
@@ -156,16 +156,16 @@ final class ReadAloudController {
         self.queue = queue
         let id = runID
         // Loads right away, in parallel with the generation, so the first sentence need not wait for it.
-        task = Task { await run(id, ids: ids, voice: voice, directory: directory) }
+        task = Task { await run(id, ids: ids, voice: voice, directory: directory, kind: kind) }
         return true
     }
 
-    private func run(_ id: Int, ids: AsyncStream<Int>, voice: ChibiVoice, directory: URL) async {
+    private func run(_ id: Int, ids: AsyncStream<Int>, voice: ChibiVoice, directory: URL, kind: SpeechPlaybackKind) async {
         var result = State.idle
         do {
             let engine = try await loadedEngine(from: directory)
             try Task.checkCancellation()
-            let player = makePlayer()
+            let player = makePlayer(kind)
             player.onInterrupted = { [weak self] in self?.stop() }
             self.player = player
             try await SpeechPipeline.run(ids, synthesize: { (index: Int) async throws -> [Float]? in

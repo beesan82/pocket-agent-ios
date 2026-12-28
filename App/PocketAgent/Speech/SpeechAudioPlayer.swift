@@ -1,6 +1,18 @@
 import AVFoundation
 import Foundation
 
+enum SpeechPlaybackKind {
+    case automatic
+    case explicit
+
+    var category: AVAudioSession.Category {
+        switch self {
+        case .automatic: .ambient
+        case .explicit: .playback
+        }
+    }
+}
+
 /// Plays one segment at a time. Both the audio callback and cancellation settle the same waiter.
 /// Used by the chat and journal read-aloud (ADR-067) and by the validation screen.
 @MainActor
@@ -17,7 +29,10 @@ final class SpeechAudioPlayer: SpeechAudioPlaying {
     private var pending: (id: UUID, continuation: CheckedContinuation<Void, any Error>)?
     private var observers: [any NSObjectProtocol] = []
 
-    init(sampleRate: Double) {
+    private let kind: SpeechPlaybackKind
+
+    init(sampleRate: Double, kind: SpeechPlaybackKind = .explicit) {
+        self.kind = kind
         format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)
     }
@@ -41,7 +56,7 @@ final class SpeechAudioPlayer: SpeechAudioPlaying {
         }
         if !sessionActive {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback)
+            try session.setCategory(kind.category)
             try session.setActive(true)
             sessionActive = true
             observeInterruptions()

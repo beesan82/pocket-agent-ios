@@ -38,6 +38,7 @@ struct RootTabView: View {
                 }
             }
         }
+        .onAppLock { ReadAloudController.shared.stop() }
         // The background audio mode is for meetings: the voice must not go on after the user left (ADR-067).
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { ReadAloudController.shared.stop() }

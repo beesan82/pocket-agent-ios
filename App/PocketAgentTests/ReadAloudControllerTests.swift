@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import PocketAgentCore
 import SwiftData
@@ -18,6 +19,7 @@ private final class ReadAloudRecorder {
     private(set) var synthesized: [String] = []
     private(set) var voices: [ChibiVoice] = []
     private(set) var played: [String] = []
+    private(set) var playbackKinds: [SpeechPlaybackKind] = []
     private(set) var players: [Player] = []
 
     func makeController() -> ReadAloudController {
@@ -29,7 +31,8 @@ private final class ReadAloudRecorder {
                 if self.loadFails { throw Failure() }
                 return Engine(recorder: self)
             },
-            makePlayer: {
+            makePlayer: { kind in
+                self.playbackKinds.append(kind)
                 let player = Player(recorder: self)
                 self.players.append(player)
                 return player
@@ -93,6 +96,11 @@ private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
 struct ReadAloudControllerTests {
     private let recorder = ReadAloudRecorder()
 
+    @Test func playbackCategoryFollowsUserIntent() {
+        #expect(SpeechPlaybackKind.automatic.category == AVAudioSession.Category.ambient)
+        #expect(SpeechPlaybackKind.explicit.category == AVAudioSession.Category.playback)
+    }
+
     @Test func readsTheNewPartOfTheReplyInOrder() async throws {
         let controller = recorder.makeController()
         defer { controller.stop() }
@@ -110,6 +118,7 @@ struct ReadAloudControllerTests {
 
         try #require(try await waitUntil { controller.state == .idle })
         #expect(recorder.played == ["一つ目です。", "二つ目です。", "三つ目"])
+        #expect(recorder.playbackKinds == [.automatic])
         #expect(recorder.voices == [.mio, .mio, .mio])
     }
 
@@ -155,6 +164,7 @@ struct ReadAloudControllerTests {
         #expect(controller.state == .speaking)
         try #require(try await waitUntil { controller.state == .idle })
         #expect(recorder.played == ["要点", "散歩した。", "牛乳を買った"])
+        #expect(recorder.playbackKinds == [.explicit])
         // Ending releases the audio session.
         #expect(recorder.players.map(\.stops) == [1])
     }
