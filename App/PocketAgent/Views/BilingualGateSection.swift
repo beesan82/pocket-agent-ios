@@ -63,6 +63,7 @@ struct BilingualGateSection: View {
             measurementLog.append("二言語 可否: \(capture.reason?.userMessage ?? "利用可能")")
         }
         .onDisappear { runTask?.cancel() }
+        .onAppLock { runTask?.cancel() }
     }
 
     // MARK: Speech

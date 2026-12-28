@@ -19,6 +19,17 @@ actor SwiftDataJournalStore: JournalStore {
             body: entry.body, transcript: entry.transcript, title: entry.title)
     }
 
+    func upsert(_ entry: NewJournalEntry) async throws -> JournalEntry {
+        guard let id = entry.id, let record = try fetchRecord(id: id) else { return try await add(entry) }
+        record.body = entry.body
+        record.transcript = entry.transcript
+        record.title = entry.title
+        try save()
+        return JournalEntry(
+            id: id, createdAt: record.createdAt, source: entry.source, origin: entry.origin,
+            body: entry.body, transcript: entry.transcript, title: entry.title, editedAt: record.editedAt)
+    }
+
     func all() async throws -> [JournalEntry] {
         try fetch(FetchDescriptor(sortBy: Self.newestFirst))
     }
@@ -50,6 +61,16 @@ actor SwiftDataJournalStore: JournalStore {
     func update(id: UUID, body: String) async throws -> JournalEntry? {
         guard let record = try fetchRecord(id: id) else { return nil }
         record.body = body
+        try save()
+        return Self.entry(from: record)
+    }
+
+    func edit(id: UUID, _ edit: JournalEdit) async throws -> JournalEntry? {
+        guard let record = try fetchRecord(id: id) else { return nil }
+        record.body = edit.body
+        record.transcript = edit.transcript
+        record.title = edit.title
+        record.editedAt = Date()
         try save()
         return Self.entry(from: record)
     }
@@ -106,6 +127,6 @@ actor SwiftDataJournalStore: JournalStore {
         else { return nil }
         return JournalEntry(
             id: record.id, createdAt: record.createdAt, source: source, origin: origin,
-            body: record.body, transcript: record.transcript, title: record.title)
+            body: record.body, transcript: record.transcript, title: record.title, editedAt: record.editedAt)
     }
 }

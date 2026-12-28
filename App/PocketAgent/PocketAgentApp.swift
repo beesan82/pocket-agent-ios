@@ -23,6 +23,7 @@ struct PocketAgentApp: App {
     @State private var drafts = JournalDraftStore()
     private let tokenStore = KeychainCredentialStore(
         service: "com.beesan82.pocketagent.github", account: "measurement-token")
+    @State private var lock: AppLockController
 
     init() {
         let credentials = KeychainCredentialStore()
@@ -50,7 +51,7 @@ struct PocketAgentApp: App {
         _container = State(initialValue: container)
         let journal = container.map { SwiftDataJournalStore(modelContainer: $0) }
         _journal = State(initialValue: journal)
-        _meeting = State(initialValue: journal.map {
+        let meeting = journal.map {
             MeetingSession(
                 makeSource: { codes in
                     SpeechCapture(locales: codes.compactMap { code in
@@ -58,12 +59,20 @@ struct PocketAgentApp: App {
                     })
                 },
                 store: $0, assistant: nil)
-        })
+        }
+        _meeting = State(initialValue: meeting)
+
+        let lock = AppLockController()
+        lock.cover = AppLockWindow { AppLockView(lock: lock, meeting: meeting) }
+        _lock = State(initialValue: lock)
     }
 
     var body: some Scene {
         WindowGroup {
-            if let container, let journal, let meeting {
+            if !lock.contentOpened {
+                // Nothing is built before the first unlock; later locks put `AppLockWindow` on top.
+                AppLockView(lock: lock, meeting: meeting)
+            } else if let container, let journal, let meeting {
                 ContentView(
                     settings: settings, credentials: credentials, availability: availability,
                     mlxStore: mlxStore, mlxRuntime: mlxRuntime, measurementLog: measurementLog,
@@ -72,6 +81,7 @@ struct PocketAgentApp: App {
                     .environment(downloadFlow)
                     .environment(drafts)
                     .environment(plamoStore)
+                    .environment(lock)
                     // The only presenter of the download / delete confirmations.
                     .modelDownloadDialogs(downloadFlow)
                     // Logged once here, not per screen (Settings and the models screen share the flow).

@@ -51,6 +51,8 @@ final class SpeechCapture: TranscriptSource {
     /// The requested locales: Japanese first, then (bilingual) English.
     @ObservationIgnored let locales: [Locale]
     var isBilingual: Bool { locales.count > 1 }
+    /// The user's own words, read for every final result (a word taught meanwhile applies at once).
+    @ObservationIgnored private let userTerms: @MainActor () -> [UserTerm]
     @ObservationIgnored private var transcriberLocales: [Locale] = []
     @ObservationIgnored private var pipeline: AudioPipeline?
     @ObservationIgnored private var resultsTask: Task<Void, Never>?
@@ -69,7 +71,11 @@ final class SpeechCapture: TranscriptSource {
     /// A recording is using the shared `AVAudioSession`: nothing else may reconfigure or deactivate it.
     static var holdsAudioSession: Bool { sessionHolders > 0 }
 
-    init(locales: [Locale] = [Locale(identifier: "ja_JP")]) {
+    init(
+        locales: [Locale] = [Locale(identifier: "ja_JP")],
+        userTerms: @escaping @MainActor () -> [UserTerm] = { UserTermStore.shared.currentTerms() }
+    ) {
+        self.userTerms = userTerms
         self.locales = locales.isEmpty ? [Self.japanese] : locales
     }
 
@@ -89,8 +95,12 @@ final class SpeechCapture: TranscriptSource {
         }
         reason = SpeechAvailability.reason(
             isAvailable: isAvailable, languages: statuses,
-            permissionGranted: AVAudioApplication.shared.recordPermission == .granted
-                && SFSpeechRecognizer.authorizationStatus() == .authorized)
+            permissionGranted: permissionGranted)
+    }
+
+    var permissionGranted: Bool {
+        AVAudioApplication.shared.recordPermission == .granted
+            && SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
     /// Asks for microphone and speech recognition permission (only those not yet decided).
@@ -105,12 +115,12 @@ final class SpeechCapture: TranscriptSource {
     }
 
     /// Downloads the transcription assets of every locale. Call only from a user tap.
-    func installAssets() async throws {
+    /// A failure is the caller's to show; the capture's own state is not touched.
+    func installAssets(onProgress: @escaping @MainActor (Double) -> Void = { _ in }) async throws {
         do {
-            try await Self.downloadAssets(locales: transcriberLocales.isEmpty ? locales : transcriberLocales)
+            try await Self.downloadAssets(
+                locales: transcriberLocales.isEmpty ? locales : transcriberLocales, onProgress: onProgress)
         } catch {
-            // Never overwrite a running capture's state.
-            if state == .idle || Self.isFailed(state) { state = .failed(Self.installFailedText) }
             await refreshAvailability()
             throw error
         }
@@ -254,13 +264,16 @@ final class SpeechCapture: TranscriptSource {
         startedAt.map { Date().timeIntervalSince($0) } ?? 0
     }
 
-    /// Applies the adopted term dictionary (ADR-047, Experiment 2 adopted in Task 7) to one
-    /// final result of the single-language path. The bilingual path finalizes its text in
+    /// Applies the adopted term dictionary (ADR-047, Experiment 2 adopted in Task 7) and the words
+    /// the user taught (ADR-068) to one final result of the single-language path. `precedingText`
+    /// is what was recognized just before it (read for context only). The bilingual path finalizes its text in
     /// `MeetingSession` through `LanguageArbiter` and shares no finalization point with this
     /// path; bilingual finals are corrected there instead — after the language decision, on
     /// accepted Japanese candidates only (ADR-048) — through this same entry point.
-    nonisolated static func correctFinalText(_ text: String) -> TermCorrector.Outcome {
-        TermCorrector.correct(text)
+    nonisolated static func correctFinalText(
+        _ text: String, precedingText: String = "", userTerms: [UserTerm] = []
+    ) -> TermCorrector.Outcome {
+        TermCorrector.correct(text, precedingText: precedingText, userTerms: userTerms)
     }
 
     /// `language` is nil for a single-language capture (`.final` / `.volatile` events as before).
@@ -274,9 +287,9 @@ final class SpeechCapture: TranscriptSource {
                     continue
                 }
                 if result.isFinal {
-                    // The adopted term dictionary (ADR-047) rewrites known misrecognitions in
-                    // final text; volatile results pass through uncorrected.
-                    let outcome = Self.correctFinalText(text)
+                    // The adopted term dictionary (ADR-047) and the user's own words rewrite known
+                    // misrecognitions in final text; volatile results pass through uncorrected.
+                    let outcome = Self.correctFinalText(text, precedingText: finalText, userTerms: userTerms())
                     termCorrectionCount += outcome.totalCount
                     let corrected = outcome.text
                     finalText += corrected
@@ -382,11 +395,6 @@ final class SpeechCapture: TranscriptSource {
         }
     }
 
-    private static func isFailed(_ state: State) -> Bool {
-        if case .failed = state { return true }
-        return false
-    }
-
     private func cancelPipeline() async {
         if let pipeline { await pipeline.cancel() }
         resultsTask?.cancel()
@@ -442,9 +450,20 @@ final class SpeechCapture: TranscriptSource {
         }
     }
 
-    nonisolated private static func downloadAssets(locales: [Locale]) async throws {
+    nonisolated private static func downloadAssets(
+        locales: [Locale], onProgress: @escaping @MainActor (Double) -> Void
+    ) async throws {
         let transcribers = locales.map { SpeechTranscriber(locale: $0, preset: .progressiveTranscription) }
         if let request = try await AssetInventory.assetInstallationRequest(supporting: transcribers) {
+            // Sampled like the model downloads: Progress is thread-safe to read.
+            let progress = request.progress
+            let sampler = Task { @MainActor in
+                while !Task.isCancelled {
+                    onProgress(progress.fractionCompleted)
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+            defer { sampler.cancel() }
             try await request.downloadAndInstall()
         }
     }

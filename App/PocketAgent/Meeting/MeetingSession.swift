@@ -4,7 +4,9 @@ import PocketAgentCore
 import PocketAgentRuntime
 
 /// One meeting: live segments from a `TranscriptSource`, notes rewritten on device from the
-/// transcript in increments (only while the app is in front), and one journal entry at the end.
+/// transcript in increments (only while the app is in front), and one journal entry. The entry is
+/// written from the first utterance on and kept up to date (ADR-068), so a crash loses only what
+/// came after the last save; 「終了」 completes it.
 /// Owned by the app, so leaving the tab or locking the phone does not end the recording.
 /// Bilingual (ja/en): a two-language capture's candidates go through `LanguageArbiter`, and each
 /// accepted utterance is translated on device into the other language (best effort). Accepted
@@ -27,6 +29,9 @@ final class MeetingSession {
     static let notesFailedText = "要点を更新できませんでした（前回の要点を表示中）。"
     static let nothingRecognizedText = "音声を認識できませんでした。"
     static let saveFailedText = "保存できませんでした。もう一度お試しください。"
+    static let checkpointFailedText = "途中保存ができていません。文字起こしは続いています。"
+    /// Ends the title until 「終了」 completes the entry; it stays when the app went down before that.
+    static let unfinishedTitleSuffix = JournalEntry.unfinishedMeetingTitleSuffix
 
     private(set) var state: State = .idle
     private(set) var segments: [TranscriptSegment] = []
@@ -42,6 +47,22 @@ final class MeetingSession {
     /// See `setLanguages`.
     private(set) var languages: [String] = ["ja"]
     var bilingual: Bool { languages.count == 2 }
+    /// The latest progress save failed. The next one (next utterance, return to the front) carries everything.
+    private(set) var checkpointFailed = false
+    /// The meeting's one journal entry: progress saves, the final save and 「もう一度保存」 all write this id.
+    private var entryID: UUID?
+
+    /// 「終了」 could not save: this meeting is complete only in memory, waiting for 「もう一度保存」.
+    var hasUnsavedMeeting: Bool { state == .failed(Self.saveFailedText) }
+
+    /// The journal entry this meeting is still writing; nil once it is complete. The record list hides
+    /// it, so nobody edits or deletes a text that the next save would write again.
+    var unfinishedEntryID: UUID? {
+        switch state {
+        case .preparing, .recording, .paused, .finishing: return entryID
+        case .idle, .saved, .failed: return hasUnsavedMeeting ? entryID : nil
+        }
+    }
 
     /// Final text not yet reflected in the notes (a running update's batch excluded), counted on
     /// the Japanese side (an English utterance counts by its translation once it has one).
@@ -92,6 +113,12 @@ final class MeetingSession {
     @ObservationIgnored private var translationGeneration = 0
     @ObservationIgnored private let store: any JournalStore
     @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let userTerms: @MainActor () -> [UserTerm]
+    @ObservationIgnored private(set) var checkpointTask: Task<Void, Never>?
+    /// The meeting changed since the running progress save began.
+    @ObservationIgnored private var checkpointPending = false
+    /// The final save is running: no progress save may come after it.
+    @ObservationIgnored private var isSavingFinal = false
     @ObservationIgnored private var reflectedCount = 0
     @ObservationIgnored private var updatingUpTo: Int?
     /// The running update left segments behind for the budget; continue at once when it completes.
@@ -106,8 +133,10 @@ final class MeetingSession {
     init(
         makeSource: @escaping @MainActor ([String]) -> any TranscriptSource,
         translator: (any Translating)? = nil, store: any JournalStore, assistant: (any JournalAssisting)?,
-        now: @escaping @MainActor () -> Date = Date.init
+        now: @escaping @MainActor () -> Date = Date.init,
+        userTerms: @escaping @MainActor () -> [UserTerm] = { UserTermStore.shared.currentTerms() }
     ) {
+        self.userTerms = userTerms
         self.makeSource = makeSource
         let first = makeSource(["ja"])
         self.source = first
@@ -122,11 +151,12 @@ final class MeetingSession {
     convenience init(
         source: any TranscriptSource, bilingualSource: (any TranscriptSource)? = nil,
         translator: (any Translating)? = nil, store: any JournalStore, assistant: (any JournalAssisting)?,
-        now: @escaping @MainActor () -> Date = Date.init
+        now: @escaping @MainActor () -> Date = Date.init,
+        userTerms: @escaping @MainActor () -> [UserTerm] = { UserTermStore.shared.currentTerms() }
     ) {
         self.init(
             makeSource: { codes in codes.count >= 2 ? (bilingualSource ?? source) : source },
-            translator: translator, store: store, assistant: assistant, now: now)
+            translator: translator, store: store, assistant: assistant, now: now, userTerms: userTerms)
     }
 
     /// Chooses the next meeting's languages (one, or two different ones); ignored while a meeting is open.
@@ -157,12 +187,16 @@ final class MeetingSession {
 
     // MARK: Recording
 
-    func start() async {
+    /// Does nothing while the previous meeting is unsaved, unless the user agreed to give up whatever
+    /// its journal entry is missing.
+    func start(discardingUnsaved: Bool = false) async {
         switch state {
         case .preparing, .recording, .paused, .finishing: return
         case .idle, .saved, .failed: break
         }
+        guard !hasUnsavedMeeting || discardingUnsaved else { return }
         clear(keepingAssistant: true)  // the screen set the assistant for this meeting
+        entryID = UUID()
         startedAt = now()
         state = .preparing
         await beginCapture()
@@ -180,6 +214,7 @@ final class MeetingSession {
         if value {
             queueUntranslated()
             beginAutoUpdateIfNeeded()
+            if checkpointFailed { scheduleCheckpoint() }
         } else {
             // On-device generation cannot run in the background; the partial output is dropped.
             stopNotesUpdate()
@@ -231,6 +266,7 @@ final class MeetingSession {
             segments.append(TranscriptSegment(
                 id: segment.id, offset: captureOffset + segment.offset, text: segment.text,
                 language: captureLanguages.first ?? "ja"))
+            scheduleCheckpoint()
             beginAutoUpdateIfNeeded()
         case let .failed(text):
             drainArbiter()
@@ -273,14 +309,16 @@ final class MeetingSession {
     }
 
     /// The text an accepted candidate contributes as a segment. Japanese finals go through
-    /// the adopted term dictionary (ADR-047), applied here — after `LanguageArbiter` has
+    /// the adopted term dictionary (ADR-047) and the user's own words (ADR-068), applied here — after `LanguageArbiter` has
     /// decided — so the language decision itself always works on the recognizers' raw output
     /// and arbitration behavior cannot change (ADR-048). Other languages' text is not
     /// Japanese recognizer output and passes through untouched, as do volatile lane results,
     /// which never reach this point.
-    static func segmentText(for candidate: LaneCandidate) -> String {
+    private func segmentText(for candidate: LaneCandidate) -> String {
         guard candidate.language == "ja" else { return candidate.text }
-        return SpeechCapture.correctFinalText(candidate.text).text
+        let preceding = segments.last { $0.language == "ja" }?.text ?? ""
+        return SpeechCapture.correctFinalText(
+            candidate.text, precedingText: preceding, userTerms: userTerms()).text
     }
 
     private func accept(_ decisions: [ArbiterDecision]) {
@@ -288,7 +326,7 @@ final class MeetingSession {
         for decision in decisions {
             for candidate in decision.accepted {
                 let segment = TranscriptSegment(
-                    offset: captureOffset + candidate.start, text: Self.segmentText(for: candidate),
+                    offset: captureOffset + candidate.start, text: segmentText(for: candidate),
                     language: candidate.language)
                 segments.append(segment)
                 lastLanguage = candidate.language
@@ -299,6 +337,7 @@ final class MeetingSession {
         }
         guard added else { return }
         volatileText = lastLanguage.flatMap { laneVolatile[$0] } ?? ""
+        scheduleCheckpoint()
         beginAutoUpdateIfNeeded()
     }
 
@@ -358,6 +397,7 @@ final class MeetingSession {
             guard generation == translationGeneration else { return }  // replaced: leave the new worker alone
             translatingID = nil
             if translated {
+                scheduleCheckpoint()
                 beginAutoUpdateIfNeeded()  // the notes waited for this translation
             } else if !Task.isCancelled {
                 translationAttempts[id, default: 0] += 1
@@ -474,6 +514,7 @@ final class MeetingSession {
         notes = text
         reflectedCount = upTo
         notesPhase = .idle
+        scheduleCheckpoint()
         if continues, isMeetingOpen, isForeground {
             runUpdate()  // the rest of the backlog, without waiting for the interval
         } else {
@@ -481,9 +522,44 @@ final class MeetingSession {
         }
     }
 
+    // MARK: Progress saves
+
+    /// Saves the meeting so far. One save runs at a time; what arrives meanwhile goes into the next one.
+    private func scheduleCheckpoint() {
+        guard isMeetingOpen, !isSavingFinal, !segments.isEmpty else { return }
+        checkpointPending = true
+        guard checkpointTask == nil else { return }
+        checkpointTask = Task { [weak self] in
+            await self?.writeCheckpoints()
+        }
+    }
+
+    private func writeCheckpoints() async {
+        while checkpointPending, !isSavingFinal {
+            checkpointPending = false
+            let title = MeetingTitle.make(start: startedAt ?? now()) + Self.unfinishedTitleSuffix
+            do {
+                _ = try await store.upsert(makeEntry(title: title))
+                checkpointFailed = false
+            } catch {
+                checkpointFailed = true  // the texts stay in memory
+            }
+        }
+        checkpointTask = nil
+    }
+
+    /// The meeting as a journal entry: the notes with the transcript, or the transcript alone.
+    private func makeEntry(title: String) -> NewJournalEntry {
+        let transcript = MeetingTranscriptFormatter.text(segments)
+        return notes.isEmpty
+            ? NewJournalEntry(source: .voice, origin: .journal, body: transcript, title: title, id: entryID)
+            : NewJournalEntry(
+                source: .voice, origin: .journal, body: notes, transcript: transcript, title: title, id: entryID)
+    }
+
     // MARK: Finish and save
 
-    /// Stops recording, brings the notes up to date once when possible, and saves one journal entry.
+    /// Stops recording, brings the notes up to date once when possible, and completes the journal entry.
     func finish() async {
         switch state {
         case .preparing, .recording, .paused: break
@@ -560,16 +636,17 @@ final class MeetingSession {
             state = .failed(Self.nothingRecognizedText)
             return
         }
-        let transcript = MeetingTranscriptFormatter.text(segments)
         if savedTitle == nil {
             savedTitle = await generateTitle() ?? MeetingTitle.make(start: startedAt ?? now())
         }
         let title = savedTitle ?? MeetingTitle.make(start: startedAt ?? now())
-        let entry = notes.isEmpty
-            ? NewJournalEntry(source: .voice, origin: .journal, body: transcript, title: title)
-            : NewJournalEntry(source: .voice, origin: .journal, body: notes, transcript: transcript, title: title)
+        // A progress save still on its way would otherwise put the unfinished title back.
+        isSavingFinal = true
+        defer { isSavingFinal = false }
+        await checkpointTask?.value
         do {
-            _ = try await store.add(entry)
+            _ = try await store.upsert(makeEntry(title: title))
+            checkpointFailed = false
             state = .saved
         } catch {
             state = .failed(Self.saveFailedText)
@@ -578,7 +655,9 @@ final class MeetingSession {
 
     /// Back to the start screen (after 「保存しました」 or a failure that is not worth retrying).
     /// Drops the assistant too: the screen picks the current backend / client again on the next start.
+    /// Ignored while the meeting is unsaved.
     func reset() {
+        guard !hasUnsavedMeeting else { return }
         clear(keepingAssistant: false)
     }
 
@@ -614,6 +693,9 @@ final class MeetingSession {
         notesPhase = .idle
         startedAt = nil
         savedTitle = nil
+        entryID = nil
+        checkpointPending = false
+        checkpointFailed = false
         reflectedCount = 0
         updatingUpTo = nil
         lastUpdateStartedAt = nil

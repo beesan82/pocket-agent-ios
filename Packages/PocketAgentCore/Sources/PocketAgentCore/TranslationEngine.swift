@@ -73,7 +73,7 @@ public enum TranslationEngineResolver {
             case .applePairNotInstalled:
                 "翻訳データが未導入です"
             case .plamoModelNotDownloaded:
-                "PLaMo 3 Translate のモデルが未ダウンロードです。設定からダウンロードしてください"
+                "PLaMo 3 Translate のモデルが未ダウンロードです。\(SettingsRow.model.place)からダウンロードしてください"
             case .plamoRuntimeUnavailable:
                 "PLaMo 3 Translate の推論ランタイムが利用できません"
             }

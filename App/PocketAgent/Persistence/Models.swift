@@ -52,7 +52,7 @@ final class TurnRecord {
 enum AppModelContainer {
     /// `url` places the store somewhere else than the default location (tests).
     static func make(inMemory: Bool = false, url: URL? = nil) throws -> ModelContainer {
-        let schema = Schema(versionedSchema: PocketAgentSchemaV2.self)
+        let schema = Schema(versionedSchema: PocketAgentSchemaV3.self)
         let configuration = if let url {
             ModelConfiguration(schema: schema, url: url)
         } else {

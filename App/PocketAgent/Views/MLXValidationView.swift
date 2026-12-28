@@ -9,7 +9,8 @@ struct MLXValidationView: View {
     let developer: DeveloperSettings
     let tokenStore: any CredentialStore
 
-    @State private var checkSpeech = SpeechCapture()
+    /// Without the user's own words: the yardstick must not differ from one phone to the next (ADR-068).
+    @State private var checkSpeech = SpeechCapture(userTerms: { [] })
     @State private var checkPassage: TranscriptionCheckPassage = .readingAloud
     @State private var checkTask: Task<Void, Never>?
     @State private var checkResult: TranscriptionCheckResult?
@@ -53,6 +54,7 @@ struct MLXValidationView: View {
             hasToken = (try? tokenStore.readAPIKey())?.isEmpty == false
             await checkSpeech.refreshAvailability()
         }
+        .onAppLock { if checkBusy { stopTranscriptionCheck() } }
         .onDisappear {
             checkTask?.cancel()
             checkTask = nil
@@ -87,7 +89,7 @@ struct MLXValidationView: View {
                     .buttonStyle(.bordered)
                     .disabled(uploading || !hasToken)
                 if !hasToken {
-                    Text("設定の開発者モードでトークンを保存してください")
+                    Text("\(SettingsRow.developer.place)でトークンを保存してください")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if uploading { ProgressView("送信中…") }

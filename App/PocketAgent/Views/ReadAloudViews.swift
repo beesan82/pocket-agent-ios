@@ -1,25 +1,10 @@
 import SwiftUI
 
-/// Leads to the screen that already downloads the voice model. Nothing is downloaded by itself (ADR-067).
-struct VoiceModelLink: View {
-    let store: MLXModelStore
-    let runtime: MLXRuntime
-    let measurementLog: MeasurementLog
-
-    var body: some View {
-        NavigationLink("声のモデルを入手") {
-            GemmaIrodoriValidationView(store: store, runtime: runtime, log: measurementLog)
-        }
-    }
-}
-
 /// One small line: 「読み上げ中」 with its stop button, or why nothing is read. Empty otherwise.
 struct ReadAloudStatusView: View {
     /// Shows the way to the voice model before anything was tried.
     let needsModel: Bool
-    let store: MLXModelStore
-    let runtime: MLXRuntime
-    let measurementLog: MeasurementLog
+    let settings: ModelSettings
 
     @State private var readAloud = ReadAloudController.shared
     @State private var voiceModel = ChibiModelStore.shared
@@ -50,7 +35,9 @@ struct ReadAloudStatusView: View {
     private var missingModel: some View {
         HStack(spacing: 8) {
             message(.modelNotDownloaded)
-            VoiceModelLink(store: store, runtime: runtime, measurementLog: measurementLog).font(.caption)
+            NavigationLink("声のモデルを入手") {
+                VoiceSettingsView(settings: settings)
+            }.font(.caption)
         }
     }
 

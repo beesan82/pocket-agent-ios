@@ -39,10 +39,11 @@ struct LiveTermCorrectionTests {
 
     @Test func liveFinalTextLeavesLegitimateKikakuAlone() {
         // 企画 as an ordinary word ("project/plan") must survive the live
-        // path untouched; only the spec collocations rewrite it.
-        let text = "来週の企画を立てて、企画書を共有します"
-        let outcome = SpeechCapture.correctFinalText(text)
-        #expect(outcome.text == text)
-        #expect(outcome.totalCount == 0)
+        // path untouched; only a sentence about a measurement rewrites it.
+        for text in ["来週の企画を立てて、企画書を共有します", "前回の企画を超える反響です", "企画外の出し物です"] {
+            let outcome = SpeechCapture.correctFinalText(text)
+            #expect(outcome.text == text)
+            #expect(outcome.totalCount == 0)
+        }
     }
 }

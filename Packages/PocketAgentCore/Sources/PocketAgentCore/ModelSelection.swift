@@ -18,6 +18,22 @@ public enum ModelChoice: String, Sendable, CaseIterable, Codable {
     }
 }
 
+/// Asking before the chat starts to leave the device (ADR-069).
+public enum ModelSwitchRule {
+    /// Every switch from an on-device model to the cloud. Going back, or tapping the current choice, never asks.
+    public static func needsConfirmation(from current: ModelChoice, to next: ModelChoice) -> Bool {
+        current.isLocal && !next.isLocal
+    }
+
+    public static let confirmationTitle = "Claudeに切り替えますか？"
+    public static let confirmationMessage = """
+        切り替えた後にチャットで送信すると、次の内容がAnthropicへ送られます。
+        ・これから入力する文章
+        ・その会話の直近のやりとり（端末内モデルと話した分を含む）
+        ・保存済みのメモと、日誌・会議の内容の一部
+        """
+}
+
 /// Why a model cannot be used right now (FR-03). Shown to the user as is.
 public enum ModelUnavailableReason: Sendable, Equatable {
     case missingAPIKey
@@ -35,7 +51,7 @@ public enum ModelUnavailableReason: Sendable, Equatable {
     public var userMessage: String {
         switch self {
         case .missingAPIKey:
-            "Claude APIキーが保存されていません。設定画面で入力してください。"
+            "Claude APIキーが保存されていません。\(SettingsRow.cloud.place)で入力してください。"
         case .deviceNotEligible:
             "この端末はApple Intelligenceに対応していません。"
         case .appleIntelligenceNotEnabled:
@@ -47,7 +63,7 @@ public enum ModelUnavailableReason: Sendable, Equatable {
         case .simulatorUnsupported:
             "シミュレータでは端末内モデルを利用できません"
         case .modelNotDownloaded:
-            "モデルが未ダウンロードです。設定の「モデル容量・管理」からダウンロードしてください"
+            "モデルが未ダウンロードです。\(SettingsRow.model.place)からダウンロードしてください"
         case .modelLoading:
             "モデルを読み込み中です"
         case let .insufficientDiskSpace(requiredBytes):

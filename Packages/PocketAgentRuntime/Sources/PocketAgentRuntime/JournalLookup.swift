@@ -41,9 +41,9 @@ public enum JournalLookup {
 
         let candidates: [JournalEntry]
         if let range {
-            candidates = try await store.entries(in: range).filter(isJournal)
+            candidates = try await store.entries(in: range).filter(isSearchable)
         } else {
-            candidates = try await store.all().filter(isJournal)
+            candidates = try await store.all().filter(isSearchable)
         }
         let hits = candidates.compactMap { entry -> (entry: JournalEntry, score: Int)? in
             let score = terms.filter { matches(entry, $0) }.count
@@ -74,7 +74,10 @@ public enum JournalLookup {
         return packed
     }
 
-    private static func isJournal(_ entry: JournalEntry) -> Bool { entry.origin == .journal }
+    /// Journal entries, without a meeting that has not been completed (ADR-069).
+    private static func isSearchable(_ entry: JournalEntry) -> Bool {
+        entry.origin == .journal && !entry.isUnfinishedMeeting
+    }
 
     /// Same matching as the stores' search (case- and width-insensitive) over body, title and transcript.
     private static func matches(_ entry: JournalEntry, _ term: String) -> Bool {

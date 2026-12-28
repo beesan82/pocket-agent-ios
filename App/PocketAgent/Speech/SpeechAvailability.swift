@@ -17,13 +17,24 @@ enum SpeechUnavailableReason: Equatable {
         case let .languageUnsupported(name):
             "この端末では\(name)の音声入力に対応していません。"
         case .assetsNotInstalled:
-            "日本語の音声認識データが未インストールです。「音声データを入手」をタップしてください。"
+            "日本語の音声認識データがありません。使うにはダウンロードが必要です（通信が発生します）。"
         case let .languageAssetsNotInstalled(name):
-            "\(name)の音声認識データが未インストールです。「音声データを入手」をタップしてください。"
+            "\(name)の音声認識データがありません。使うにはダウンロードが必要です（通信が発生します）。"
         case .permissionDenied:
             "マイクまたは音声認識が許可されていません。設定アプリで許可してください。"
         }
     }
+
+    /// The speech data is missing, so the setup uses the network.
+    var needsDownload: Bool {
+        switch self {
+        case .assetsNotInstalled, .languageAssetsNotInstalled: true
+        case .moduleUnavailable, .japaneseUnsupported, .languageUnsupported, .permissionDenied: false
+        }
+    }
+
+    /// `RecordingSetup` can fix it from one tap.
+    var canBePrepared: Bool { needsDownload || self == .permissionDenied }
 }
 
 enum SpeechAvailability {

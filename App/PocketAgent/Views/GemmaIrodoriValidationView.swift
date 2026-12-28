@@ -72,6 +72,7 @@ struct GemmaIrodoriValidationView: View {
                 run.memoryWarning()
             }
             .onDisappear { run.leave() }
+            .onAppLock { run.leave() }
             .confirmationDialog("Irodori INT8 を削除しますか？", isPresented: $confirmIrodoriDelete, titleVisibility: .visible) {
                 Button("削除", role: .destructive) {
                     Task {
