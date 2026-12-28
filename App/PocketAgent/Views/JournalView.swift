@@ -23,12 +23,8 @@ struct JournalView: View {
     @State private var deleteError: String?
     @State private var speech = SpeechCapture()
     @State private var speechMessage: String?
-    @State private var setup = RecordingSetup()
-    @State private var confirmSetup = false
+    @State private var confirmInstall = false
     @State private var capture: CaptureRequest?
-    /// A recording ended by the app lock: opened after unlocking, kept as the draft until then.
-    @State private var heldCapture: CaptureRequest?
-    @Environment(AppLockController.self) private var lock
     @State private var reloadToken = 0
     @FocusState private var inputFocused: Bool
 
@@ -96,7 +92,7 @@ struct JournalView: View {
             if let deleteError {
                 Text(deleteError).foregroundStyle(.red)
             }
-            if loaded, visibleEntries.isEmpty, listError == nil {
+            if loaded, entries.isEmpty, listError == nil {
                 Text(isSearching ? "見つかりませんでした。" : "日誌はまだありません。下の録音ボタンかテキスト欄から記録しましょう。")
                     .foregroundStyle(.secondary)
             }
@@ -104,9 +100,9 @@ struct JournalView: View {
                 Section(section.day.formatted(.dateTime.year().month().day().weekday())) {
                     ForEach(section.entries) { entry in
                         NavigationLink {
-                            EditableRecordView(entry: entry, journal: journal) { entry in
-                                JournalEntryDetailView(entry: entry, settings: settings)
-                            }
+                            JournalEntryDetailView(
+                                entry: entry, settings: settings, mlxStore: mlxStore, mlxRuntime: mlxRuntime,
+                                measurementLog: measurementLog)
                         } label: {
                             JournalRow(entry: entry)
                         }
@@ -137,15 +133,6 @@ struct JournalView: View {
                 .accessibilityLabel("設定")
                 .disabled(isRecordingBusy)
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    UserTermsView()
-                } label: {
-                    Image(systemName: "character.book.closed")
-                }
-                .accessibilityLabel("辞書")
-                .disabled(isRecordingBusy)
-            }
         }
         .safeAreaInset(edge: .bottom) { recorder }
         .task(id: TaskKey(query: query, token: reloadToken)) { await reload() }
@@ -164,17 +151,14 @@ struct JournalView: View {
                 reloadToken += 1
             }
         }
-        .recordingSetupDialog(isPresented: $confirmSetup, languages: "日本語") { beginSetup() }
-        .endsRecordingSetup(setup)
-        .onDisappear { stopRecordingOnLeave() }
-        .onChange(of: lock.isLocked) { _, locked in
-            if locked {
-                stopRecordingOnLeave()
-            } else if let held = heldCapture {
-                heldCapture = nil
-                capture = held
-            }
+        .confirmationDialog(
+            "日本語の音声認識データをダウンロードしますか？（通信が発生します）",
+            isPresented: $confirmInstall, titleVisibility: .visible
+        ) {
+            Button("ダウンロード") { installAssets() }
+            Button("キャンセル", role: .cancel) {}
         }
+        .onDisappear { stopRecordingOnLeave() }
         .confirmationDialog("下書きを破棄しますか？", isPresented: $confirmDiscardDraft, titleVisibility: .visible) {
             Button("破棄", role: .destructive) {
                 do { try drafts.clear() }
@@ -223,17 +207,11 @@ struct JournalView: View {
         let entries: [JournalEntry]
     }
 
-    /// Without the entry a running or not yet saved meeting is still writing: the row at the top stands for it.
-    private var visibleEntries: [JournalEntry] {
-        guard let unfinished = meeting.unfinishedEntryID else { return entries }
-        return entries.filter { $0.id != unfinished }
-    }
-
     /// Entries arrive newest first; grouping keeps that order in each day.
     private var sections: [DaySection] {
         let calendar = Calendar.current
         var result: [DaySection] = []
-        for entry in visibleEntries {
+        for entry in entries {
             let day = calendar.startOfDay(for: entry.createdAt)
             if let last = result.last, last.day == day {
                 result[result.count - 1] = DaySection(day: day, entries: last.entries + [entry])
@@ -288,8 +266,19 @@ struct JournalView: View {
 
     private var recorder: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !isRecordingBusy {
-                RecordingSetupPanel(setup: setup, reason: speech.reason, isBlocked: isRecordingBlocked) { beginSetup() }
+            if let reason = speech.reason, !isRecordingBusy {
+                Text(reason.userMessage).font(.footnote).foregroundStyle(.secondary)
+                switch reason {
+                case .assetsNotInstalled, .languageAssetsNotInstalled:
+                    Button("音声データを入手") { confirmInstall = true }.font(.footnote)
+                case .permissionDenied:
+                    Button("マイクと音声認識を許可") {
+                        Task { await speech.requestPermissions() }
+                    }
+                    .font(.footnote)
+                case .moduleUnavailable, .japaneseUnsupported, .languageUnsupported:
+                    EmptyView()
+                }
             }
             if case let .failed(text) = speech.state {
                 Text(text).font(.footnote).foregroundStyle(.red)
@@ -333,10 +322,10 @@ struct JournalView: View {
             ProgressView().frame(width: 34, height: 34)
                 .accessibilityLabel("音声入力を準備中")
         case .idle, .failed:
-            Button { micTapped() } label: {
+            Button { startRecording() } label: {
                 Image(systemName: "mic.circle.fill").font(.title)
             }
-            .disabled(isRecordingBlocked || setup.isBusy || speech.reason?.canBePrepared == false)
+            .disabled(speech.reason != nil || drafts.draft != nil || drafts.errorMessage != nil || meetingIsOpen)
             .accessibilityLabel("録音")
             .accessibilityHint(meetingIsOpen ? "会議中は短い音声入力を開始できません" : speech.reason?.userMessage ?? "")
         }
@@ -349,23 +338,7 @@ struct JournalView: View {
         capture = CaptureRequest(source: .text, transcript: text, draft: drafts.draft)
     }
 
-    /// A draft or a meeting in progress; also checked again after the setup, which can take minutes.
-    private var isRecordingBlocked: Bool {
-        drafts.draft != nil || drafts.errorMessage != nil || meetingIsOpen
-    }
-
-    private func micTapped() {
-        guard let reason = speech.reason else { return startRecording() }
-        if reason.needsDownload { confirmSetup = true } else { beginSetup() }
-    }
-
-    private func beginSetup() {
-        inputFocused = false
-        setup.begin(with: speech) { startRecording() }
-    }
-
     private func startRecording() {
-        guard !isRecordingBlocked, !isRecordingBusy else { return }
         inputFocused = false
         speechMessage = nil
         Task {
@@ -385,7 +358,7 @@ struct JournalView: View {
         }
     }
 
-    /// Leaving the tab, or locking the app, ends the recording; what was recognized still opens for saving.
+    /// Leaving the tab ends the recording; what was recognized still opens for saving.
     private func stopRecordingOnLeave() {
         guard isRecordingBusy else { return }
         let wasRecording = speech.state == .recording
@@ -404,16 +377,18 @@ struct JournalView: View {
             speechMessage = "音声を認識できませんでした。もう一度お試しください。"
             return
         }
-        guard lock.isLocked else {
-            capture = CaptureRequest(source: .voice, transcript: text)
-            return
+        capture = CaptureRequest(source: .voice, transcript: text)
+    }
+
+    private func installAssets() {
+        Task {
+            do {
+                try await speech.installAssets()
+                speechMessage = nil
+            } catch {
+                speechMessage = SpeechCapture.installFailedText
+            }
         }
-        // Not opened behind the lock: the sheet would load a model and summarize there. Written down
-        // at once, because the app may be ended before it is unlocked. Recording needs an empty draft
-        // slot, so nothing is overwritten.
-        let draft = JournalDraft(source: .voice, transcript: text)
-        do { try drafts.save(draft) } catch { /* Shown by the store; the text stays in memory. */ }
-        heldCapture = CaptureRequest(source: .voice, transcript: text, draft: draft)
     }
 }
 
@@ -430,8 +405,7 @@ private struct JournalRow: View {
                     Text(title).font(.headline).lineLimit(1)
                 }
                 Text(entry.body).lineLimit(2)
-                Text(entry.createdAt.formatted(date: .omitted, time: .shortened)
-                    + (entry.editedAt == nil ? "" : "・編集済み"))
+                Text(entry.createdAt.formatted(date: .omitted, time: .shortened))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -442,6 +416,9 @@ private struct JournalRow: View {
 struct JournalEntryDetailView: View {
     let entry: JournalEntry
     let settings: ModelSettings
+    let mlxStore: MLXModelStore
+    let mlxRuntime: MLXRuntime
+    let measurementLog: MeasurementLog
 
     @State private var readAloud = ReadAloudController.shared
     @State private var voiceModel = ChibiModelStore.shared
@@ -462,7 +439,7 @@ struct JournalEntryDetailView: View {
                     }
                     if readAloud.state != .idle || voiceModel.readyDirectory == nil {
                         ReadAloudStatusView(
-                            needsModel: true, settings: settings)
+                            needsModel: true, store: mlxStore, runtime: mlxRuntime, measurementLog: measurementLog)
                     }
                 }
             } header: {
@@ -479,10 +456,6 @@ struct JournalEntryDetailView: View {
                     systemImage: entry.source == .voice ? "mic" : "text.alignleft")
                 if entry.origin == .noteTool {
                     Text("チャットのメモ機能で保存").foregroundStyle(.secondary)
-                }
-                if entry.isUnfinishedMeeting {
-                    Text("終了していない会議なので、チャットの回答には使いません。使うには、見出しの「（途中まで）」を消してください。")
-                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
