@@ -1,5 +1,6 @@
 /// The rows of the Settings screen, in order (ADR-070). The table is one screen without scrolling, so
 /// there are at most `maximumCount` rows: a new setting goes into one of these screens, not next to them.
+/// Read-aloud settings belong in the voice row's screen once PR #39 is merged into this branch.
 public enum SettingsRow: String, Sendable, CaseIterable, Identifiable {
     case model, voice, vault, cloud, developer
 
