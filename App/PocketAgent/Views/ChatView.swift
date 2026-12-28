@@ -49,8 +49,6 @@ struct ChatView: View {
             // Only the downloaded model is affected by an MLX unload or backgrounding.
             if settings.choice == .mlxLocal { session?.stop() }
         })
-        // Whichever model answers: nothing of the chat runs behind the lock (ADR-069).
-        .onAppLock { session?.stop() }
         .onDisappear { session?.stop() }
     }
 }
@@ -68,8 +66,7 @@ private struct ChatContent: View {
     @FocusState private var inputFocused: Bool
     @State private var speech = SpeechCapture()
     @State private var speechMessage: String?
-    @State private var setup = RecordingSetup()
-    @State private var confirmSetup = false
+    @State private var confirmInstall = false
 
     private var isRunning: Bool { session.isBusy }
 
@@ -138,10 +135,14 @@ private struct ChatContent: View {
         }
         .safeAreaInset(edge: .bottom) { inputBar }
         .task { await speech.refreshAvailability() }
-        .recordingSetupDialog(isPresented: $confirmSetup, languages: "日本語") { beginSetup() }
-        .endsRecordingSetup(setup)
+        .confirmationDialog(
+            "日本語の音声認識データをダウンロードしますか？（通信が発生します）",
+            isPresented: $confirmInstall, titleVisibility: .visible
+        ) {
+            Button("ダウンロード") { installAssets() }
+            Button("キャンセル", role: .cancel) {}
+        }
         .onDisappear { stopRecording() }
-        .onAppLock { stopRecording() }
         // A recording that fails on its own (e.g. an interruption) keeps what was recognized so far.
         .onChange(of: speech.state) { old, new in
             if case .failed = new, old == .recording { applyRecognized() }
@@ -163,7 +164,8 @@ private struct ChatContent: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(settings.choice.displayName).font(.caption).foregroundStyle(.secondary)
             ReadAloudStatusView(
-                needsModel: settings.readsReplies, settings: settings)
+                needsModel: settings.readsReplies, store: mlxStore, runtime: mlxRuntime,
+                measurementLog: measurementLog)
             if session.isToolSupportLimited {
                 Text(ToolCapabilityTracker.limitedMessage).font(.caption).foregroundStyle(.orange)
             }
@@ -175,7 +177,7 @@ private struct ChatContent: View {
                 Text("ダウンロードモデル（端末内）: 外部へ送信しません")
                     .font(.caption).foregroundStyle(.secondary)
                 if needsModelDownload {
-                    NavigationLink("設定でダウンロードする") { settingsView.modelScreen }
+                    NavigationLink("設定でダウンロードする") { settingsView }
                         .font(.footnote)
                 }
                 if mlxRuntime.state == .unloadedForMemory {
@@ -217,8 +219,18 @@ private struct ChatContent: View {
 
     @ViewBuilder
     private var voiceStatus: some View {
-        if !isRecordingBusy {
-            RecordingSetupPanel(setup: setup, reason: speech.reason, isBlocked: isRunning) { beginSetup() }
+        if let reason = speech.reason, !isRecordingBusy {
+            HStack {
+                Text(reason.userMessage).font(.caption).foregroundStyle(.secondary)
+                switch reason {
+                case .assetsNotInstalled, .languageAssetsNotInstalled:
+                    Button("音声データを入手") { confirmInstall = true }.font(.caption)
+                case .permissionDenied:
+                    Button("マイクと音声認識を許可") { Task { await speech.requestPermissions() } }.font(.caption)
+                case .moduleUnavailable, .japaneseUnsupported, .languageUnsupported:
+                    EmptyView()
+                }
+            }
         }
         if case let .failed(text) = speech.state {
             Text(text).font(.caption).foregroundStyle(.red)
@@ -248,28 +260,16 @@ private struct ChatContent: View {
             ProgressView().frame(width: 34, height: 34)
                 .accessibilityLabel("音声入力を準備中")
         case .idle, .failed:
-            Button { micTapped() } label: {
+            Button { startRecording() } label: {
                 Image(systemName: "mic.circle.fill").font(.title)
             }
-            .disabled(isRunning || setup.isBusy || speech.reason?.canBePrepared == false)
+            .disabled(speech.reason != nil || isRunning)
             .accessibilityLabel("音声入力")
             .accessibilityHint(speech.reason?.userMessage ?? "")
         }
     }
 
-    private func micTapped() {
-        guard let reason = speech.reason else { return startRecording() }
-        if reason.needsDownload { confirmSetup = true } else { beginSetup() }
-    }
-
-    private func beginSetup() {
-        inputFocused = false
-        setup.begin(with: speech) { startRecording() }
-    }
-
     private func startRecording() {
-        // After a long setup a reply may be running by now.
-        guard !isRunning, !isRecordingBusy else { return }
         inputFocused = false
         speechMessage = nil
         Task {
@@ -299,6 +299,17 @@ private struct ChatContent: View {
         let outcome = ChatVoiceInput.afterStop(existing: input, recognized: speech.finalText, failed: failed)
         input = outcome.input
         speechMessage = outcome.message
+    }
+
+    private func installAssets() {
+        Task {
+            do {
+                try await speech.installAssets()
+                speechMessage = nil
+            } catch {
+                speechMessage = SpeechCapture.installFailedText
+            }
+        }
     }
 
     private func send() {
