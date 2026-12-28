@@ -3,7 +3,7 @@ import Observation
 import PocketAgentCore
 import PocketAgentRuntime
 
-/// Non-secret model settings in UserDefaults. The API key is never stored here.
+/// Non-secret model and read-aloud settings in UserDefaults. The API key is never stored here.
 @MainActor
 @Observable
 final class ModelSettings {
@@ -11,6 +11,8 @@ final class ModelSettings {
         static let choice = "pocketagent.modelChoice"
         static let claudeModel = "pocketagent.claudeModel"
         static let defaultModelMigrated = "pocketagent.defaultModelMigrated"
+        static let readsReplies = "pocketagent.readsReplies"
+        static let readAloudVoice = "pocketagent.readAloudVoice"
     }
 
     /// The app's default: the downloaded on-device model (user decision 2026-10-21).
@@ -26,10 +28,22 @@ final class ModelSettings {
         didSet { defaults.set(claudeModel, forKey: Key.claudeModel) }
     }
 
+    /// Chat replies are read aloud as they arrive. On by default (owner decision, ADR-067).
+    var readsReplies: Bool {
+        didSet { defaults.set(readsReplies, forKey: Key.readsReplies) }
+    }
+
+    /// The voice for chat replies and journal summaries.
+    var readAloudVoice: ChibiVoice {
+        didSet { defaults.set(readAloudVoice.rawValue, forKey: Key.readAloudVoice) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         choice = defaults.string(forKey: Key.choice).flatMap(ModelChoice.init(rawValue:)) ?? Self.defaultChoice
         claudeModel = defaults.string(forKey: Key.claudeModel) ?? ClaudeAdapter.defaultModel
+        readsReplies = defaults.object(forKey: Key.readsReplies) as? Bool ?? true
+        readAloudVoice = defaults.string(forKey: Key.readAloudVoice).flatMap(ChibiVoice.init(rawValue:)) ?? .yamato
     }
 
     /// Once per install: a Claude choice, saved or implied by the old default (nothing saved),

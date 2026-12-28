@@ -62,7 +62,7 @@ struct SettingsView: View {
         case .model:
             modelScreen
         case .voice:
-            VoiceSettingsView()
+            VoiceSettingsView(settings: settings)
         case .vault:
             VaultSettingsView(
                 credentials: credentials, tokenStore: tokenStore, journal: journal,

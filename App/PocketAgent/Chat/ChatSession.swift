@@ -32,7 +32,12 @@ final class ChatSession {
     static let rescueFailedMessage = "操作できませんでした"
 
     private(set) var turns: [ChatTurn]
-    private(set) var status = Status.idle
+    private(set) var status = Status.idle {
+        didSet {
+            // A stopped or failed reply is not read any further (ADR-067).
+            if case .failed = status { readAloud?.stop() }
+        }
+    }
     /// The on-device model's reply so far; never saved until the reply completes.
     private(set) var streamingText = ""
     /// Diagnostic for the most recent completed local answer only; not persisted with chat history.
@@ -58,6 +63,8 @@ final class ChatSession {
     @ObservationIgnored private let resolve: ClientResolver
     @ObservationIgnored private let onDevice: any OnDeviceModelAccess
     @ObservationIgnored private let broker: ApprovalBroker
+    /// Reads the replies aloud when the setting is on; nil in tests that do not cover it.
+    @ObservationIgnored private let readAloud: ReadAloudController?
     /// The running on-device turn's stop signal (nil when none runs).
     @ObservationIgnored private var onDeviceStop: TurnStop?
     @ObservationIgnored private let approvalHandler: ToolApprovalGate.ApprovalHandler
@@ -79,8 +86,10 @@ final class ChatSession {
         broker: ApprovalBroker,
         resolve: @escaping ClientResolver,
         onDevice: any OnDeviceModelAccess,
+        readAloud: ReadAloudController? = nil,
         log: @escaping @MainActor (String) -> Void = { _ in }
     ) {
+        self.readAloud = readAloud
         self.conversation = conversation
         self.repository = repository
         self.notes = notes
@@ -115,6 +124,7 @@ final class ChatSession {
     func send(_ text: String) {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty, !isBusy else { return }
+        readAloud?.stop()
         lastFailureReason = nil
         lastJournalReference = nil
 
@@ -134,6 +144,7 @@ final class ChatSession {
             return
         }
         turns.append(userTurn)
+        if settings.readsReplies { readAloud?.beginReply(voice: settings.readAloudVoice) }
 
         // On-device models never reach the resolver or the Claude credentials.
         switch choice {
@@ -145,6 +156,7 @@ final class ChatSession {
     }
 
     func stop() {
+        readAloud?.stop()
         task?.cancel()
         // Foundation Models may run a tool call outside the cancelled task: refuse further tool
         // calls and close an open approval sheet as denied, so a stopped turn never saves anything.
@@ -262,6 +274,7 @@ final class ChatSession {
                 for try await sofar in stream {
                     reply = sofar
                     streamingText = reply
+                    readAloud?.feed(cumulativeText: reply)
                 }
             } catch {
                 // Never show `error` itself: it may carry model output.
@@ -398,6 +411,9 @@ final class ChatSession {
             return
         }
         turns.append(reply)
+        // Claude's reply arrives here in one piece; a rescued tool call changes the streamed one.
+        readAloud?.feed(cumulativeText: replyText)
+        readAloud?.finish()
         if turn.choice.isLocal {
             lastJournalReference = JournalReference(
                 assistantTurnIndex: turns.count - 1, text: turn.journalEvidence)

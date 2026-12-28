@@ -68,6 +68,8 @@ final class SpeechCapture: TranscriptSource {
     @ObservationIgnored private var holdsSession = false
     /// Captures holding the shared `AVAudioSession`; it is deactivated when the last one lets go.
     private static var sessionHolders = 0
+    /// A recording is using the shared `AVAudioSession`: nothing else may reconfigure or deactivate it.
+    static var holdsAudioSession: Bool { sessionHolders > 0 }
 
     init(
         locales: [Locale] = [Locale(identifier: "ja_JP")],
@@ -410,6 +412,8 @@ final class SpeechCapture: TranscriptSource {
     /// idempotent, deactivation happens only when the last holder lets go, so a short dictation
     /// cannot cut off a running meeting.
     private func activateSession() throws {
+        // Recording wins over read-aloud (ADR-067): end it before the category changes.
+        ReadAloudController.shared.stop()
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement)
         try session.setActive(true)

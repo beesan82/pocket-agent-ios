@@ -42,6 +42,7 @@ struct ChatView: View {
                 resolve: ChatSession.liveResolver(
                     credentials: credentials, availability: availability, settings: settings),
                 onDevice: LiveOnDeviceModelAccess(store: mlxStore, runtime: mlxRuntime, availability: availability),
+                readAloud: ReadAloudController.shared,
                 log: { measurementLog.append($0) })
         }
         .stopsJournalGeneration(runtime: mlxRuntime, stop: {
@@ -89,7 +90,9 @@ private struct ChatContent: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(session.turns.enumerated()), id: \.offset) { index, turn in
                         VStack(alignment: .leading, spacing: 6) {
-                            TurnRow(turn: turn)
+                            TurnRow(turn: turn) {
+                                ReadAloudController.shared.speak(text: $0, voice: settings.readAloudVoice)
+                            }
                             if let reference = session.lastJournalReference,
                                reference.assistantTurnIndex == index {
                                 DisclosureGroup("自動参照した日誌") {
@@ -107,7 +110,7 @@ private struct ChatContent: View {
                     }
                     if !session.streamingText.isEmpty {
                         // Not saved yet, so no reply actions.
-                        AssistantBubble(text: session.streamingText, showsActions: false)
+                        AssistantBubble(text: session.streamingText)
                     }
                     if session.status == .loadingModel {
                         HStack(spacing: 8) {
@@ -159,6 +162,8 @@ private struct ChatContent: View {
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(settings.choice.displayName).font(.caption).foregroundStyle(.secondary)
+            ReadAloudStatusView(
+                needsModel: settings.readsReplies, settings: settings)
             if session.isToolSupportLimited {
                 Text(ToolCapabilityTracker.limitedMessage).font(.caption).foregroundStyle(.orange)
             }
@@ -306,6 +311,7 @@ private struct ChatContent: View {
 
 private struct TurnRow: View {
     let turn: ChatTurn
+    let onReadAloud: (String) -> Void
 
     var body: some View {
         switch turn.role {
@@ -316,19 +322,20 @@ private struct TurnRow: View {
                 .background(.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
                 .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant:
-            AssistantBubble(text: turn.text, showsActions: true)
+            AssistantBubble(text: turn.text, onReadAloud: onReadAloud)
         }
     }
 }
 
 private struct AssistantBubble: View {
     let text: String
-    let showsActions: Bool
+    /// nil while the reply is still streaming: no reply actions then.
+    var onReadAloud: ((String) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(text).textSelection(.enabled)
-            if showsActions { ReplyActionsView(text: text) }
+            if let onReadAloud { ReplyActionsView(text: text, onReadAloud: onReadAloud) }
         }
         .padding(10)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))

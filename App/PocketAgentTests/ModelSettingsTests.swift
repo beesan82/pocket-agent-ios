@@ -131,6 +131,33 @@ struct ModelSettingsTests {
         #expect(reloaded.claudeModel == "claude-opus-5-5")
     }
 
+    // Owner decision (ADR-067): replies are read aloud unless switched off.
+    @Test func readAloudDefaultsToOnWithYamato() {
+        let settings = ModelSettings(defaults: makeDefaults())
+
+        #expect(settings.readsReplies)
+        #expect(settings.readAloudVoice == .yamato)
+    }
+
+    @Test func readAloudSettingsPersist() {
+        let defaults = makeDefaults()
+        let settings = ModelSettings(defaults: defaults)
+
+        settings.readsReplies = false
+        settings.readAloudVoice = .mio
+        let reloaded = ModelSettings(defaults: defaults)
+
+        #expect(!reloaded.readsReplies)
+        #expect(reloaded.readAloudVoice == .mio)
+    }
+
+    @Test func unknownVoiceFallsBackToYamato() {
+        let defaults = makeDefaults()
+        defaults.set("removedVoice", forKey: "pocketagent.readAloudVoice")
+
+        #expect(ModelSettings(defaults: defaults).readAloudVoice == .yamato)
+    }
+
     // The API key must never live in UserDefaults.
     @Test func nothingKeyLikeIsWrittenToDefaults() {
         let defaults = makeDefaults()

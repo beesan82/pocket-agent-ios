@@ -69,12 +69,13 @@ struct SentenceStreamSplitter {
 struct SpeechSegmenter {
     private var splitter = SentenceStreamSplitter()
     private var hasStarted = false
+    private var inCodeBlock = false
 
     mutating func append(_ chunk: String) -> [String] {
         var segments: [String] = []
         for character in chunk {
             for sentence in splitter.append(String(character)) { segments += speakable(sentence) }
-            if !hasStarted, let lead = splitter.takeLead() {
+            if !hasStarted, !inCodeBlock, let lead = splitter.takeLead() {
                 hasStarted = true
                 segments.append(lead)
             }
@@ -89,9 +90,22 @@ struct SpeechSegmenter {
     }
 
     private mutating func speakable(_ sentence: String) -> [String] {
-        guard !SpeechText.clean(sentence).isEmpty else { return [] }
+        guard !isCode(sentence), !SpeechText.clean(sentence).isEmpty else { return [] }
         defer { hasStarted = true }
         return hasStarted ? [sentence] : SentenceStreamSplitter.splitLead(sentence)
+    }
+
+    /// Fenced code, including the JSON small models write instead of calling a tool, is not read
+    /// (ADR-067). A fence starts a line, so it always starts a sentence here.
+    private mutating func isCode(_ sentence: String) -> Bool {
+        let text = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFence = text.hasPrefix("```")
+        if inCodeBlock {
+            if isFence { inCodeBlock = false }
+            return true
+        }
+        if isFence { inCodeBlock = !text.dropFirst(3).contains("```") }
+        return isFence
     }
 }
 
